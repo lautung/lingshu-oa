@@ -15,5 +15,6 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 @MapperScan(basePackages = "com.lautung.lingshu.oa.kb.mapper", markerInterface = BaseMapper.class)
 @MapperScan(basePackages = "com.lautung.lingshu.oa.kb.version.mapper", markerInterface = BaseMapper.class)
+@MapperScan(basePackages = "com.lautung.lingshu.oa.kb.search.mapper")
 public class KbMapperConfiguration {
 }

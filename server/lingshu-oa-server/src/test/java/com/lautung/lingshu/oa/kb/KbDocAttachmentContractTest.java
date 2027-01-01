@@ -96,6 +96,8 @@ class KbDocAttachmentContractTest {
 
     @AfterEach
     void resetFixtures() {
+        jdbcTemplate.execute("DELETE FROM kb_chunk");
+        jdbcTemplate.execute("DELETE FROM kb_index_outbox");
         jdbcTemplate.update("DELETE FROM oa_attachment");
         jdbcTemplate.execute("DELETE FROM kb_image");
         jdbcTemplate.execute("DELETE FROM kb_doc_member");

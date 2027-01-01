@@ -5,6 +5,7 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 import org.jsoup.nodes.TextNode;
+import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -18,6 +19,7 @@ import java.util.regex.Pattern;
  * 标点与空白不计。分块边界优先跟随章节标题（新章节开新块）与段落；超长段落按 Token 上限切分；
  * 相邻块携带上一块尾部重叠窗口。图片与附件不解析、不产生检索文本（排除附件解析）。
  */
+@Component
 public class KbSearchChunker {
 
     private static final Set<String> BLOCK_TAGS = Set.of(

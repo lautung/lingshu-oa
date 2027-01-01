@@ -4,6 +4,7 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.kb.repository.KbDocRepository;
 import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.repository.KbUserDeptRepository;
+import com.lautung.lingshu.oa.kb.search.repository.KbIndexOutboxRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
 import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
 import com.lautung.lingshu.oa.kb.version.repository.KbDocVersionRepository;
@@ -71,6 +72,7 @@ public class KbDocVersionService {
     private final KbPermissionService permissionService;
     private final AttachmentService attachmentService;
     private final KbContentSanitizer contentSanitizer;
+    private final KbIndexOutboxRepository outboxRepository;
 
     public KbDocVersionService(KbDocVersionRepository versionRepository,
                                KbDocRestoreDraftRepository drafts,
@@ -79,7 +81,8 @@ public class KbDocVersionService {
                                KbUserDeptRepository userDeptRepository,
                                KbPermissionService permissionService,
                                AttachmentService attachmentService,
-                               KbContentSanitizer contentSanitizer) {
+                               KbContentSanitizer contentSanitizer,
+                               KbIndexOutboxRepository outboxRepository) {
         this.versionRepository = versionRepository;
         this.drafts = drafts;
         this.docRepository = docRepository;
@@ -88,6 +91,7 @@ public class KbDocVersionService {
         this.permissionService = permissionService;
         this.attachmentService = attachmentService;
         this.contentSanitizer = contentSanitizer;
+        this.outboxRepository = outboxRepository;
     }
 
     // ---------------------------------------------------------------------
@@ -136,6 +140,8 @@ public class KbDocVersionService {
         attachmentService.copyBusinessAttachmentsSharingObject(
                 KbBusinessTypes.KB_DOC, doc.getId(), KbBusinessTypes.KB_DOC_VERSION, version.getId());
         docRepository.updateCurrentVersion(doc.getId(), doc.getSpaceId(), nextVersion);
+        // 同事务 Outbox（#651，ADR 0112 / 编排 D11）：只入队 doc/version/目标摘要，不带内容与用户集。
+        outboxRepository.enqueueVersionIndex(doc.getId(), nextVersion, digest);
         return nextVersion;
     }
 
@@ -158,6 +164,8 @@ public class KbDocVersionService {
         for (KbDocVersion version : versionRepository.listByDocIdOrderByVersionNoDesc(docId)) {
             attachmentService.softDeleteBusinessAttachments(KbBusinessTypes.KB_DOC_VERSION, version.getId());
         }
+        // 同事务 Outbox（#651）：删文档后清理由 Worker 异步清理分块；查询侧已按 is_deleted 即时隔离。
+        outboxRepository.enqueueDelete(docId);
     }
 
     // ---------------------------------------------------------------------

@@ -124,6 +124,8 @@ class KbDocVersionContractTest {
 
     @AfterEach
     void resetFixtures() {
+        jdbcTemplate.execute("DELETE FROM kb_chunk");
+        jdbcTemplate.execute("DELETE FROM kb_index_outbox");
         jdbcTemplate.execute("DELETE FROM kb_doc_restore_draft");
         jdbcTemplate.update("DELETE FROM oa_attachment");
         jdbcTemplate.execute("DELETE FROM kb_image");

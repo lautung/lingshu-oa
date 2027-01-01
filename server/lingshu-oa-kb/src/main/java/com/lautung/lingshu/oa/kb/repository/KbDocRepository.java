@@ -26,9 +26,12 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
         return baseMapper.selectTreeNodesBySpace(spaceId);
     }
 
-    /** 按标题 LIKE 检索空间内未删节点元数据（不读 content）。 */
-    public List<KbDoc> searchByTitle(Long spaceId, String keywordPattern) {
-        return baseMapper.searchByTitle(spaceId, keywordPattern);
+    /**
+     * 按标题 LIKE 检索空间内可读节点元数据（不读 content）；可读谓词在 SQL 内由
+     * {@code readableDocPredicate} 唯一 owner 判定（#651，ADR 0112）。
+     */
+    public List<KbDoc> searchByTitle(Long spaceId, String keywordPattern, Long userId, Long deptId) {
+        return baseMapper.searchByTitle(spaceId, keywordPattern, userId, deptId);
     }
 
     /** 查询子树节点（用于计算子树高度及移动时重算 ancestors）。 */

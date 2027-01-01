@@ -37,4 +37,9 @@ public class KbDocUpdateRequest {
 
     @Schema(description = "同级排序")
     private Integer sortNo;
+
+    @Min(value = 0, message = "编辑基线不合法")
+    @Schema(description = "编辑基线（可选，#648 ADR 0110）：读取详情时的 revision；带了就 CAS，"
+            + "与他人保存冲突返回 201「文档已被他人修改，请对比后再保存」且不写任何列；不带保持旧行为")
+    private Integer baseRevision;
 }

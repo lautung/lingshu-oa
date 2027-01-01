@@ -78,6 +78,12 @@ public class KbDocDetailVo {
     @Schema(description = "当前用户是否可撤回为草稿")
     private boolean canWithdraw;
 
+    @Schema(description = "当前版本号（#648 ADR 0110；草稿恒 0）")
+    private Integer currentVersion;
+
+    @Schema(description = "编辑基线（#648 ADR 0110）：再次保存时作为 baseRevision 带回做 CAS")
+    private Integer revision;
+
     @Schema(description = "文末独立附件列表")
     private List<KbDocAttachmentVo> attachments = new ArrayList<>();
 }

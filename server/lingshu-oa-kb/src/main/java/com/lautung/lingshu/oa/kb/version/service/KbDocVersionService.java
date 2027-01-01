@@ -17,6 +17,7 @@ import com.lautung.lingshu.oa.model.kb.KbSpace;
 import com.lautung.lingshu.oa.process.attachment.AttachmentService;
 import com.lautung.lingshu.oa.process.attachment.AttachmentView;
 import com.lautung.lingshu.oa.vo.kb.KbDocAttachmentVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocFileDiffVo;
 import com.lautung.lingshu.oa.vo.kb.KbDocDiffOpVo;
 import com.lautung.lingshu.oa.vo.kb.KbDocVersionCompareRequest;
 import com.lautung.lingshu.oa.vo.kb.KbDocVersionDetailVo;
@@ -249,9 +250,17 @@ public class KbDocVersionService {
     }
 
     /** 某版本自有的附件行（{@code kb.doc.version}/{@code versionId}）连同对象键，供附件差异按对象键比较。 */
+    KbDocFileDiffVo<KbDocAttachmentVo> diffCurrentAttachments(Long versionId, Long docId) {
+        return KbDocVersionDiff.diffAttachments(versionAttachmentFiles(versionId),
+                attachmentFiles(KbBusinessTypes.KB_DOC, docId));
+    }
+
     private List<KbDocVersionDiff.AttachmentFile> versionAttachmentFiles(Long versionId) {
-        return attachmentService.listAttachedBusinessObjectRefs(
-                        KbBusinessTypes.KB_DOC_VERSION, versionId).stream()
+        return attachmentFiles(KbBusinessTypes.KB_DOC_VERSION, versionId);
+    }
+
+    private List<KbDocVersionDiff.AttachmentFile> attachmentFiles(String businessType, Long businessId) {
+        return attachmentService.listAttachedBusinessObjectRefs(businessType, businessId).stream()
                 .map(ref -> new KbDocVersionDiff.AttachmentFile(ref.toView(), ref.objectKey()))
                 .toList();
     }

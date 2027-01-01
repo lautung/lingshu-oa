@@ -223,6 +223,10 @@ class KbDocVersionContractTest {
         String publish = path + "/restore-draft/publish?draftId=" + id + "&baseRevision=";
         mockMvc.perform(post(publish + 2).header("token", editor)).andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(CONFLICT_MESSAGE));
+        mockMvc.perform(get(path + "/restore-draft").header("token", editor))
+                .andExpect(jsonPath("$.data.currentVersion").value(2))
+                .andExpect(jsonPath("$.data.attachmentDiff.added[0].fileName").value("concurrent.pdf"))
+                .andExpect(jsonPath("$.data.attachmentDiff.added[0].objectKey").doesNotExist());
         assertEquals(200, codeOf(updateDocRaw(editor, docId, "更新", "更新", "")));
         mockMvc.perform(post(publish + 3).header("token", editor)).andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(CONFLICT_MESSAGE));

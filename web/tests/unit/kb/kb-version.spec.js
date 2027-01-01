@@ -92,6 +92,33 @@ describe('kb version history state machine', () => {
     expect(history.versions.value).toEqual([])
   })
 
+  it('refreshes live attachment differences on conflict even at the same version', async () => {
+    const draft = { draftId: 'same', baseRevision: 8, currentVersion: 3, source: detail(3) }
+    const attachmentDiff = {
+      added: [{ id: 9, fileName: 'concurrent.pdf' }],
+      removed: [{ id: 8, fileName: 'old.pdf' }],
+      unchanged: [],
+    }
+    const { history } = harness({
+      getRestoreDraft: vi
+        .fn()
+        .mockResolvedValueOnce(draft)
+        .mockResolvedValue({ ...draft, attachmentDiff }),
+      publishRestore: vi
+        .fn()
+        .mockRejectedValue(new BusinessRequestFailure('retryable', '文档已被他人修改', 201)),
+    })
+    await history.open(7, 3, 8)
+    history.previewRestore()
+    await history.publishRestore()
+    expect(history.previewing.value).toBe(true)
+    expect(history.restoreAttachmentDiff.value).toEqual(attachmentDiff)
+    history.backToList()
+    expect(history.previewing.value).toBe(false)
+    history.close()
+    expect(history.restoreAttachmentDiff.value).toBeNull()
+  })
+
   it('keeps a conflicted preview for comparison and clears it on permission loss', async () => {
     const draft = { draftId: 'abc', baseRevision: 8, currentVersion: 4, source: detail(1) }
     const { history } = harness({

@@ -12,6 +12,8 @@ import com.lautung.lingshu.oa.kb.version.repository.KbDocRestoreDraftRepository;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbDocRestoreDraft;
 import com.lautung.lingshu.oa.vo.kb.KbDocVersionDetailVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocAttachmentVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocFileDiffVo;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -46,7 +48,13 @@ public class KbDocRestoreService {
         this.transactions = new TransactionTemplate(manager);
     }
 
-    public record Preview(String draftId, int baseRevision, int currentVersion, KbDocVersionDetailVo source) {}
+    public record Preview(String draftId, int baseRevision, int currentVersion, KbDocVersionDetailVo source,
+                          KbDocFileDiffVo<KbDocAttachmentVo> attachmentDiff) {}
+
+    private Preview preview(KbDoc doc, KbDocRestoreDraft draft, KbDocVersionDetailVo source) {
+        return new Preview(draft.getDraftId(), draft.getBaseRevision(), doc.getCurrentVersion(), source,
+                versions.diffCurrentAttachments(source.getId(), doc.getId()));
+    }
 
     public Preview create(Long userId, Long docId, int versionNo, int baseRevision) {
         return locked(userId, docId, doc -> {
@@ -68,15 +76,15 @@ public class KbDocRestoreService {
             draft.setAttachmentIds(KbDocVersionDigest.jsonIds(source.getAttachments().stream()
                     .map(file -> file.getId()).toList()));
             drafts.save(draft);
-            return new Preview(draft.getDraftId(), baseRevision, doc.getCurrentVersion(), source);
+            return preview(doc, draft, source);
         });
     }
 
     public Preview preview(Long userId, Long docId) {
         KbDoc doc = versions.requireReadableDoc(userId, docId, true);
         KbDocRestoreDraft draft = drafts.getById(docId);
-        return draft == null ? null : new Preview(draft.getDraftId(), draft.getBaseRevision(),
-                doc.getCurrentVersion(), versions.getVersion(userId, docId, draft.getSourceVersionNo()));
+        return draft == null ? null : preview(doc, draft,
+                versions.getVersion(userId, docId, draft.getSourceVersionNo()));
     }
 
     public void publish(Long userId, Long docId, String draftId, int baseRevision) {

@@ -4,6 +4,7 @@ import { computed, ref, type Ref } from 'vue'
 import { failureMessage, PermissionRequestFailure } from '@/request/request-failure'
 import type {
   KbDocAttachmentRecord,
+  KbDocFileDiff,
   KbDocVersionDetail,
   KbDocVersionDiff,
   KbDocVersionRecord,
@@ -42,6 +43,7 @@ export interface KbRestoreDraft {
   baseRevision: number
   currentVersion: number
   source: KbDocVersionDetail
+  attachmentDiff: KbDocFileDiff<KbDocAttachmentRecord>
 }
 
 export interface KbRestoreAdapter {
@@ -133,6 +135,13 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
   let compareSequence = 0
   let downloadSequence = 0
 
+  const previewing = computed(
+    () => !!draft.value && selected.value?.versionNo === draft.value.source.versionNo,
+  )
+  const restoreAttachmentDiff = computed(() => draft.value?.attachmentDiff ?? null)
+  const canCompareRestore = computed(
+    () => !!draft.value && draft.value.source.versionNo !== currentVersionNo.value,
+  )
   const isHistorical = computed(
     () =>
       (selected.value?.versionNo ?? 0) !== currentVersionNo.value || currentVersionNo.value === 0,
@@ -228,12 +237,18 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
     backToList()
   }
 
-  function hideRevokedDraft(error: unknown) {
-    if (!draft.value) return false
+  function hideRevokedDraft(error: unknown, creating = false) {
+    if (!draft.value && !creating) return false
     if (!(error instanceof PermissionRequestFailure) && failureMessage(error) !== '文档不存在')
       return false
     close()
     return true
+  }
+
+  async function compareRestore() {
+    if (!draft.value || !canCompareRestore.value) return
+    setCompareRange(draft.value.source.versionNo, currentVersionNo.value)
+    await loadCompare()
   }
 
   function previewRestore() {
@@ -260,7 +275,7 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
       } else if (active && action === 'cancel') {
         await adapter.cancelRestore(id, active.draftId)
         if (ownSession === session) draft.value = null
-      } else if (active && selected.value?.versionNo === active.source.versionNo) {
+      } else if (active && previewing.value) {
         await adapter.publishRestore(id, active.draftId, active.baseRevision)
         if (ownSession !== session) return
         close()
@@ -269,10 +284,7 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
       }
     } catch (error) {
       if (ownSession !== session) return
-      if (error instanceof PermissionRequestFailure || failureMessage(error) === '文档不存在') {
-        close()
-        return
-      }
+      if (hideRevokedDraft(error, action === 'create')) return
       restoreError.value = failureMessage(error) || '恢复操作失败'
       await reload()
     } finally {
@@ -424,6 +436,10 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
   return {
     isOpen,
     draft,
+    previewing,
+    restoreAttachmentDiff,
+    canCompareRestore,
+    compareRestore,
     restoring,
     restoreError,
     revision,

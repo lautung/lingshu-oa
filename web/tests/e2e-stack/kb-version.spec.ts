@@ -1,9 +1,9 @@
 import { test, expect } from './helpers/fixtures'
-import { PASSWORD } from './helpers/oracle'
+import { PASSWORD, type AttachmentGrant } from './helpers/oracle'
 import { randomToken } from './helpers/stack'
 import { uiLoginByApiExpectWork } from './helpers/ui'
 
-test('恢复 V2、取消、重新预览再确认发布 V6', async ({ page, oracle }) => {
+test('恢复 V2、附件冲突、取消、重新预览再确认发布 V6', async ({ page, oracle, request }) => {
   const docs = '/admin/kb/work/docs'
   const spaces = '/admin/kb/spaces'
   const space = await oracle.call<{ id: number }>('admin', 'post', `${spaces}/save`, {
@@ -36,6 +36,25 @@ test('恢复 V2、取消、重新预览再确认发布 V6', async ({ page, oracl
     const restore = drawer.getByRole('button', { name: '恢复为草稿' })
     await restore.click()
     await expect(drawer.getByText('恢复草稿预览', { exact: false })).toBeVisible()
+    expect(await read()).toMatchObject({ currentVersion: 5, title: '版本5' })
+    const data = Buffer.from('concurrent')
+    const grant = await oracle.call<AttachmentGrant>(
+      'admin',
+      'post',
+      '/admin/attachments/uploads',
+      {
+        businessType: 'kb.doc',
+        businessId: doc.id,
+        fileName: 'concurrent.txt',
+        contentType: 'text/plain',
+        sizeBytes: data.length,
+      },
+    )
+    expect((await request.put(grant.uploadUrl, { data, headers: grant.headers })).ok()).toBeTruthy()
+    await oracle.call('admin', 'post', `/admin/attachments/${grant.attachmentId}/complete`)
+    await drawer.getByRole('button', { name: '确认发布' }).click()
+    await expect(drawer.getByRole('alert')).toContainText('文档已被他人修改')
+    await expect(drawer.getByLabel('当前附件差异')).toContainText('新增 · concurrent.txt')
     expect(await read()).toMatchObject({ currentVersion: 5, title: '版本5' })
     await drawer.getByRole('button', { name: '取消恢复' }).click()
     await expect(restore).toBeVisible()

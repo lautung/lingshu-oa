@@ -3,7 +3,7 @@
 `server/` 是多模块 Maven 工程（扁平 `lingshu-oa-*` 模块，groupId `com.lautung.lingshu`）。找服务端的东西先看这张表，再决定要不要 grep。
 客户端模块与审批端口见 `client-modules.md`；领域术语见根目录 `GLOSSARY.md`。
 
-知识文档恢复（#650，ADR 0110）：`lingshu-oa-kb` 下 `version/controller/KbDocRestoreController` → `version/service/KbDocRestoreService` → `version/repository/KbDocRestoreDraftRepository` → `version/mapper/KbDocRestoreDraftMapper`。V5 建 `kb_doc_restore_draft`；恢复发布作为第四个入口调用 `KbDocVersionService.snapshotIfChanged`。检索、问答与读者详情只消费当前发布内容，不读恢复草稿。
+知识文档恢复（#650，ADR 0110）：`lingshu-oa-kb` 下 `version/controller/KbDocRestoreController` → `version/service/KbDocRestoreService` → `version/repository/KbDocRestoreDraftRepository` → `version/mapper/KbDocRestoreDraftMapper`。V5 建 `kb_doc_restore_draft`；恢复发布作为第四个入口调用 `KbDocVersionService.snapshotIfChanged`。`KbDocAttachmentPort.lockForWrite` 与恢复发布共用空间锁；预览 `attachmentDiff` 按对象键对比来源快照与实时附件，不返回对象键。检索、问答与读者详情只消费当前发布内容，不读恢复草稿。
 
 模块依赖边（无环）：`common ← framework`；`common, model ← security`；`common ← storage`；`common, framework, security, model ← audit`；`common, framework, security, model, storage ← auth`；`common, framework, security, model, storage ← notice`；`common, framework, security, model, auth, storage ← process`；`common, framework, security, model ← monitor`；`common, framework, security, model ← dict`；`common, framework, security, model ← config`；`common, framework, security, model, config ← auth`（注册开关由 auth 读 config 端口，#253 已落地）；`common, framework, security, model, auth, process ← hr`；`common, framework, security, model, process ← schedule`；`common, framework, security, model, storage, process ← kb`；全部 ← `server`。业务代码包声明为 `com.lautung.lingshu.oa.*`；Flyway Java 迁移固定在 `db.migration`（不在 `com.lautung.lingshu.oa` 树下，也不在 ArchUnit 分析集内）。
 

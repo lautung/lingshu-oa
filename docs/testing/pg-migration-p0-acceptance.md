@@ -24,8 +24,8 @@
 
 | 验收项（#647 + #639 P0） | 结论 | 证据 / 计数 |
 | --- | --- | --- |
-| 空库启动、种子账号登录、权限与菜单 | 通过 | 全新卷起栈：baseline check **26/0**，demo smoke OK；`admin/user/alice/bob/carol` 5/5 登录；`make db-verify` **6/6**（含 V2 用户角色唯一约束校验）；API 套件权限矩阵 138/138 |
-| Flowable 8 引擎、全业务域、并发/行锁/幂等 | 通过 | `make db-integration` **80/80**（含大小写不敏感搜索 2 条、角色/部门并发与锁序 4 条；覆盖 Flowable 引擎、审批并发 11 条、考勤/报销/人事/日程/公告/知识库/附件/权限）；真栈 API **138/138** + 功能 **60/60** |
+| 空库启动、种子账号登录、权限与菜单 | 通过 | 全新卷起栈：baseline check **26/0**，demo smoke OK；`admin/user/alice/bob/carol` 5/5 登录；`make db-verify` **7/7**（含 V2 用户角色唯一约束与 V3 兼容口径索引校验）；API 套件权限矩阵 138/138 |
+| Flowable 8 引擎、全业务域、并发/行锁/幂等 | 通过 | `make db-integration` **85/85**（含大小写不敏感搜索 2 条、角色/部门并发与锁序 4 条、评审兼容口径回归 5 条；覆盖 Flowable 引擎、审批并发 11 条、考勤/报销/人事/日程/公告/知识库/附件/权限）；真栈 API **138/138** + 功能 **60/60** |
 | 数据库和对象存储备份恢复 | 通过（并修复手册缺陷） | 隔离栈实跑：PG `pg_dump` + MinIO `mc mirror` + `process-definitions` 卷 tar；销毁卷重建后恢复；20 张关键表行数前后一致、health UP、baseline 26/0、smoke OK、Flowable 历史/自定义审批可查、附件下载 SHA256 一致、恢复后可新发起审批 |
 | 旧镜像配套旧数据回滚，保留 MySQL 原始数据 | 通过 | 旧镜像 V150 + 旧数据副本、旧提交 `486d0d51` 旧栈 + 旧数据副本均启动健康、5/5 登录、Flowable/业务数据可读；原卷内容摘要前后一致（见 §4） |
 | 发现真实业务数据须另定迁移方案 | 本地无真实业务数据 | 旧 MySQL 数据卷（`mysql-data`）为开发/测试数据（92 用户中 87 为 `api*`/`stkmxh*` 测试账号或已软删、160 条审批均为演示/测试标题、日期集中在 2026-12-10~11）；`go-admin-pro_mysql-data` 为另一 Go 项目 22 个 `go_admin_pro_test*` 测试库。保留原卷；若未来出现真实业务数据，另立迁移方案（backlog #666） |
@@ -172,8 +172,10 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 
 | 命令 | 结果 | 说明 |
 | --- | --- | --- |
-| `make db-verify` | **6/6** 通过 | 真实 PostgreSQL + pgvector 空库执行 V1 基线 + V2 `sys_user_role(user_id, role_id)` 唯一约束：Flyway 当前版本 `2`（2 条迁移），64 张业务表、种子、幂等、identity、生成列、demo 路径 11 条迁移（当前版本 `159`）、`vector`/`pg_trgm`/`pg_stat_statements`；V2 校验重复关系被拒且物理删除后可重新授予 |
-| `make db-integration` | **80/80** 通过 | 真实 PostgreSQL HTTP 合同与并发写入：Flowable 引擎/审批流转、权限并发、考勤/报销/人事/日程/公告/知识库/附件（真实 MinIO）、审批并发 11 条、行锁/幂等/回滚；含 `PostgresIdentityDbIntegration.seededAdminLogsInAndReadsBackofficeOnPostgresBaseline` 日期过滤回归；评审修复新增 `PostgresCaseInsensitiveSearchDbIntegration` 2 条（全部补齐搜索入口）与 `PostgresAuthConcurrencyDbIntegration` 4 条（交叉并发、删角色并发、部门/角色首条锁定读），合计 74 + 6 = 80 |
+| `make db-verify` | **7/7** 通过 | 真实 PostgreSQL + pgvector 空库执行 V1 基线 + V2 `sys_user_role(user_id, role_id)` 唯一约束 + V3 兼容口径（用户名表达式唯一索引与 NULLS LAST 匹配索引）：Flyway 当前版本 `3`（3 条迁移），64 张业务表、种子、幂等、identity、生成列、demo 路径 12 条迁移（当前版本 `159`）、`vector`/`pg_trgm`/`pg_stat_statements`；V2 校验重复关系被拒且物理删除后可重新授予；V3 校验大小写不同重名被拒、多个 NULL 用户名可共存 |
+| `make db-integration` | **85/85** 通过 | 真实 PostgreSQL HTTP 合同与并发写入：Flowable 引擎/审批流转、权限并发、考勤/报销/人事/日程/公告/知识库/附件（真实 MinIO）、审批并发 11 条、行锁/幂等/回滚；含 `PostgresIdentityDbIntegration.seededAdminLogsInAndReadsBackofficeOnPostgresBaseline` 日期过滤回归；评审修复新增 `PostgresCaseInsensitiveSearchDbIntegration` 2 条（全部补齐搜索入口）与 `PostgresAuthConcurrencyDbIntegration` 4 条（交叉并发、删角色并发、部门/角色首条锁定读），合计 74 + 6 = 80；兼容口径修复新增 5 条（用户名大小写不敏感登录/查重/批读、登录/操作日志 NULL 排序、审批列表 NULL 排序与空白时间参数、公告管理 NULL 排序、考勤流水 NULL 排序），合计 85 |
+
+评审修复轮（#667 review，ADR 0111）复跑：`make db-verify` **7/7**、`make db-integration` **85/85**、全量 `TZ=Asia/Shanghai ./scripts/verify.sh` **37/37 tasks 绿**。新增回归覆盖：审批列表/公告管理/登录与操作日志/审批账本/考勤流水/加签任务的可空时间列 `DESC NULLS LAST` 排序与分页、`LOWER(username)` 表达式唯一索引（登录/查重/批读大小写不敏感，数据库兜底拒绝大小写重名，多个 NULL 用户名可共存）、`ProcessQueryVo` 空白时间参数按未传处理。审批列表/公告/日志分页索引改为 `(…, create_time DESC NULLS LAST, id DESC)`，EXPLAIN 实测 20 万行全量排序约 20ms → 索引扫描 <0.1ms。
 
 ### 5.3 发布构建（`make release-build`）
 
@@ -223,6 +225,7 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 - `3af810e2` fix(security): 修正门禁良构体、隔离栈 API 地址与模板用途选择
 - `12f8445c` fix(security): 隔离栈安全套件向直连后端用例传递 API_ORIGIN
 - `318e28d3` test(security): CSP 页面稳定等待忽略外部 CDN 图片避免偶发超时
+- 评审修复（#667 review，ADR 0111）：可空时间列倒序统一 `DESC NULLS LAST` + V3 匹配索引；用户名大小写不敏感改为 `LOWER(username)` 表达式唯一索引；`ProcessQueryVo` 空白时间参数按未传处理；新增 6 条真实 PostgreSQL 回归（`db-verify` +1、`db-integration` +5）。
 
 ## 9. MySQL vs PostgreSQL 同环境性能对比
 
@@ -264,7 +267,7 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 
 ## 10. 残留风险与后续
 
-1. **H2 合同测试仍保留 test-only 历史 schema**：生产 Flyway 只有 PostgreSQL V1 基线 + V2 用户角色唯一约束 + demo 迁移（当前普通版本 2、迁移 2 条）；H2 合同测试通过 `classpath:db/h2migration` 加载 test-only 旧 MySQL 迁移快照，真实 PostgreSQL 测试（`db:verify` / `db:integration`）逐步替代，后续新增迁移只写 PostgreSQL 方言。
+1. **H2 合同测试仍保留 test-only 历史 schema**：生产 Flyway 只有 PostgreSQL V1 基线 + V2 用户角色唯一约束 + V3 兼容口径 + demo 迁移（当前普通版本 3、迁移 3 条）；H2 合同测试通过 `classpath:db/h2migration` 加载 test-only 旧 MySQL 迁移快照，真实 PostgreSQL 测试（`db:verify` / `db:integration`）逐步替代，后续新增迁移只写 PostgreSQL 方言。
 2. **本地无真实业务数据**：旧 MySQL 卷为开发/演示/测试数据，本次不做数据搬迁；若未来出现真实业务数据，须另立迁移方案（#666）并保留原卷，不在切换范围自动迁移/删除。
 3. **旧版回滚边界**：回滚必须匹配旧编排/旧镜像/旧数据版本；`486d0d51` 与 `b948803d` 的旧编排一致。旧 MinIO 卷属主为 root，升级到非 root MinIO 前需按手册用 `--user 0:0` 修正（仅在保留旧数据时）。旧客户端镜像（旧项目前缀的 `client` 等）若早于 #535 仍监听 80，回滚应以对应提交重建或使用匹配版本镜像。
 4. **镜像构建环境差异**：本机 Docker 容器无法访问外网 Maven/npm，本次演练/回归/性能对比使用宿主机构建的 jar/dist 覆盖本地运行时镜像；未在本机重跑 Dockerfile 完整构建与发布镜像构建。CI 的 PR/Regression/Security 与 Release 流程仍以 Buildx 构建正式镜像，发版前应按 CI 验证。
@@ -272,6 +275,7 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 6. **性能对比局限**：单机单轮对比，绝对数字不可移植；MySQL 侧使用 `486d0d51`（迁移前最后一版代码），PostgreSQL 侧为当前 tip（包含 T02–T05 的 PG 兼容修复），存在应用代码差异；负载为 `perf/mixed.js` 20 VU 混合读写（含登录 5%）、慢 SQL 阈值 100ms，不覆盖所有业务域路径；两栈均未达 findPending p95≤500ms，PG 慢 SQL ≥100ms 30 条且服务端 CPU/内存更高，原 MySQL optimizer hint 已在评审修复中移除但未重跑压测。旧 MySQL 版 `perf/ops` 脚本已归档到 `perf/ops/archive-mysql/`（README 含复跑步骤），供同环境复现该对比。
 7. **Redis 未纳入整栈数据恢复清单**：Redis 承载权限失效/在线会话（AOF），整栈恢复仅重建空卷时用户需重新登录；权限失效状态可从数据库重建，按现有设计接受。
 8. **历史文档**：`docs/testing/plan.md` 仍记录 2026-10 的五类测试计划/MySQL 栈快照（历史文档保留不改写），本报告与 [report.md](report.md) 为 PostgreSQL 迁移 P0 当前验收口径。
+9. **PostgreSQL 兼容口径差异（ADR 0111）**：用户名保持旧 MySQL 的大小写不敏感语义（`LOWER(username)` 表达式唯一索引，保留原大小写显示）；`sys_dict_type.dict_type`、`sys_config.config_key` 等其余文本唯一键按 PostgreSQL 默认区分大小写；可空时间列倒序统一 `DESC NULLS LAST`。若 #666 导入真实数据时出现非用户名的文本唯一键大小写冲突，按该 ADR 口径单独处理。
 
 ## 11. 结论与签署
 

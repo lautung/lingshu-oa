@@ -8,7 +8,8 @@
       类型 join 不按 status 过滤：停用类型的历史流水照读不消失。
       数据范围（ADR 0053/0057）：部门列 = sys_user.dept_id（当前），
       本人列 = attendance_leave_ledger.user_id；查询侧只接受 #{} + <foreach>。
-      部门集为空且无本人行时 1 = 0 得零行，不是全部。排序：发放时间倒序、id 决胜。
+      部门集为空且无本人行时 1 = 0 得零行，不是全部。排序：发放时间倒序、NULL 排最后、id 决胜
+      （旧 MySQL 口径，#639 review）。
     -->
     <select id="selectLedgerPage" resultType="com.lautung.lingshu.oa.vo.attendance.AttendanceLedgerVo">
         select l.id,
@@ -64,7 +65,7 @@
                 </choose>
             </if>
         </where>
-        order by l.create_time desc, l.id desc
+        order by l.create_time desc nulls last, l.id desc
     </select>
 
     <!--

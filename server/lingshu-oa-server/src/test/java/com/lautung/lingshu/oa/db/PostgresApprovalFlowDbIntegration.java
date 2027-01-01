@@ -1,6 +1,10 @@
 package com.lautung.lingshu.oa.db;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
+import com.lautung.lingshu.oa.model.process.ProcessRecord;
+import com.lautung.lingshu.oa.process.mapper.OaProcessAddSignTaskMapper;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
 import org.flowable.engine.HistoryService;
@@ -17,6 +21,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.sql.Timestamp;
 import java.util.List;
 import java.util.Map;
 
@@ -53,6 +58,12 @@ class PostgresApprovalFlowDbIntegration {
 
     @Autowired
     private HistoryService historyService;
+
+    @Autowired
+    private OaProcessRecordRepository processRecordRepository;
+
+    @Autowired
+    private OaProcessAddSignTaskMapper addSignTaskMapper;
 
     private String adminToken;
     private String aliceToken;
@@ -556,6 +567,95 @@ class PostgresApprovalFlowDbIntegration {
                 .andReturn().getResponse().getContentAsString();
         List<Map<String, Object>> applicants = JsonPath.read(applicantsBody, "$.data");
         assertTrue(applicants.stream().anyMatch(row -> "pgflow_alice".equals(row.get("username"))));
+    }
+
+    @Test
+    void approvalListsOrderNullCreateTimesLastAndIgnoreBlankTimeRangeOnPostgres() throws Exception {
+        startUp(aliceToken, "flow-null-a", ccId);
+        startUp(aliceToken, "flow-null-b", ccId);
+        long nullProcessId = processIdByKey("flow-null-a");
+        long timedProcessId = processIdByKey("flow-null-b");
+        jdbcTemplate.update("UPDATE oa_process SET create_time = NULL WHERE id = ?", nullProcessId);
+        jdbcTemplate.update("UPDATE oa_process SET create_time = ? WHERE id = ?",
+                Timestamp.valueOf("2026-06-02 10:00:00"), timedProcessId);
+
+        // 已发起：可空 create_time 沿用旧 MySQL 口径排最后，且分页首屏不被 NULL 行占据。
+        List<Map<String, Object>> started = rows("/admin/process/findStarted/1/10", aliceToken);
+        assertEquals(2, started.size());
+        assertEquals(timedProcessId, ((Number) started.get(0).get("id")).longValue());
+        assertEquals(nullProcessId, ((Number) started.get(1).get("id")).longValue());
+        assertEquals(timedProcessId, ((Number) rows("/admin/process/findStarted/1/1", aliceToken)
+                .get(0).get("id")).longValue());
+        assertEquals(nullProcessId, ((Number) rows("/admin/process/findStarted/2/1", aliceToken)
+                .get(0).get("id")).longValue());
+
+        // 抄送我的同样 NULL 排最后。
+        List<Map<String, Object>> copied = rows("/admin/process/findCarbonCopied/1/10", ccToken);
+        assertEquals(2, copied.size());
+        assertEquals(timedProcessId, ((Number) copied.get(0).get("id")).longValue());
+        assertEquals(nullProcessId, ((Number) copied.get(1).get("id")).longValue());
+
+        // 已处理：记录侧 max(create_time) 为 NULL 的审批排最后。
+        approve(zhangsanToken, nullProcessId, pendingTaskId(zhangsanToken, nullProcessId), 1);
+        approve(zhangsanToken, timedProcessId, pendingTaskId(zhangsanToken, timedProcessId), 1);
+        jdbcTemplate.update("UPDATE oa_process_record SET create_time = NULL "
+                + "WHERE process_id = ? AND operate_user_id = ? AND action_type = 'APPROVE'",
+                nullProcessId, zhangsanId);
+        jdbcTemplate.update("UPDATE oa_process_record SET create_time = ? "
+                + "WHERE process_id = ? AND operate_user_id = ? AND action_type = 'APPROVE'",
+                Timestamp.valueOf("2026-06-03 10:00:00"), timedProcessId, zhangsanId);
+        List<Map<String, Object>> processed = rows("/admin/process/findProcessed/1/10", zhangsanToken);
+        assertEquals(2, processed.size());
+        assertEquals(timedProcessId, ((Number) processed.get(0).get("id")).longValue());
+        assertEquals(nullProcessId, ((Number) processed.get(1).get("id")).longValue());
+
+        // 配置实例查询（ProcessQueryVo）：空白时间字符串按未传处理，不再生成 >= NULL 的零行查询。
+        String blankBody = mockMvc.perform(get("/admin/process/1/10")
+                        .param("createTimeBegin", "   ")
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        List<Map<String, Object>> blankRows = JsonPath.read(blankBody, "$.data.records");
+        assertEquals(2, blankRows.size());
+        List<Map<String, Object>> timedRows = JsonPath.read(mockMvc.perform(get("/admin/process/1/10")
+                                .param("createTimeBegin", "2026-06-01")
+                                .header("token", adminToken))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.code").value(200))
+                        .andReturn().getResponse().getContentAsString(), "$.data.records");
+        assertEquals(1, timedRows.size());
+        assertEquals(timedProcessId, ((Number) timedRows.get(0).get("id")).longValue());
+
+        // 账本最近动作：create_time 为 NULL 的记录即使 id 更大也不抢先。
+        jdbcTemplate.update("INSERT INTO oa_process_record (process_id, description, status, "
+                        + "operate_user_id, action_type, create_time, update_time, is_deleted) "
+                        + "VALUES (?, 'timed', 1, ?, 'TRANSFER', ?, CURRENT_TIMESTAMP, 0)",
+                nullProcessId, zhangsanId, Timestamp.valueOf("2026-06-01 09:00:00"));
+        long timedRecordId = jdbcTemplate.queryForObject(
+                "SELECT id FROM oa_process_record WHERE process_id = ? AND action_type = 'TRANSFER'",
+                Long.class, nullProcessId);
+        jdbcTemplate.update("INSERT INTO oa_process_record (process_id, description, status, "
+                        + "operate_user_id, action_type, create_time, update_time, is_deleted) "
+                        + "VALUES (?, 'null', 1, ?, 'TRANSFER', NULL, CURRENT_TIMESTAMP, 0)",
+                nullProcessId, zhangsanId);
+        ProcessRecord latest = processRecordRepository
+                .findLatestByAction(nullProcessId, "TRANSFER").orElseThrow();
+        assertEquals(timedRecordId, latest.getId());
+
+        // 加签任务待处理第三源：NULL create_time 排最后。
+        jdbcTemplate.update("INSERT INTO oa_process_add_sign_task (process_id, engine_task_id, "
+                        + "batch_no, sign_type, assignee_id, status, create_time) "
+                        + "VALUES (?, 'probe-task-timed', 1, 'BEFORE', ?, 'PENDING', ?)",
+                nullProcessId, eveId, Timestamp.valueOf("2026-06-01 09:00:00"));
+        jdbcTemplate.update("INSERT INTO oa_process_add_sign_task (process_id, engine_task_id, "
+                        + "batch_no, sign_type, assignee_id, status, create_time) "
+                        + "VALUES (?, 'probe-task-null', 1, 'BEFORE', ?, 'PENDING', NULL)",
+                nullProcessId, eveId);
+        List<ProcessAddSignTask> pendingSign = addSignTaskMapper.selectPendingForUser(eveId, 0, 10);
+        assertEquals(2, pendingSign.size());
+        assertEquals("probe-task-timed", pendingSign.get(0).getEngineTaskId());
+        assertEquals("probe-task-null", pendingSign.get(1).getEngineTaskId());
     }
 
     private void startUp(String token, String idempotencyKey, Long ccUserId) throws Exception {

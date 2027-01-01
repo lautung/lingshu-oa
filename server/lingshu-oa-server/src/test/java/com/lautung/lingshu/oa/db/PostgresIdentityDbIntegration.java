@@ -1,12 +1,15 @@
 package com.lautung.lingshu.oa.db;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
 import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -25,6 +28,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -54,6 +58,9 @@ class PostgresIdentityDbIntegration {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private SysUserService sysUserService;
+
     @AfterEach
     void cleanFixtures() {
         PostgresTestFixtures.cleanIdentityFixturesWithMenus(jdbcTemplate,
@@ -62,9 +69,9 @@ class PostgresIdentityDbIntegration {
 
     @Test
     void seededAdminLogsInAndReadsBackofficeOnPostgresBaseline() throws Exception {
-        assertEquals(2, jdbcTemplate.queryForObject(
+        assertEquals(3, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history "
-                        + "WHERE version IN ('1', '2') AND success = TRUE",
+                        + "WHERE version IN ('1', '2', '3') AND success = TRUE",
                 Integer.class));
 
         String token = login("admin", PLAIN_PASSWORD);
@@ -520,6 +527,95 @@ class PostgresIdentityDbIntegration {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.total").value(1))
                 .andExpect(jsonPath("$.data.records[0].operName").value("pgid_oper_early"));
+    }
+
+    @Test
+    void usernameLoginUniquenessAndBatchLookupIgnoreCaseOnPostgres() throws Exception {
+        String admin = login("admin", PLAIN_PASSWORD);
+
+        saveUser(admin, "pgid_CaseUser", "PGID大小写", null, null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        saveUser(admin, "pgid_case_other", "PGID改名目标", null, null)
+                .andExpect(jsonPath("$.code").value(200));
+        long caseUserId = userId("pgid_CaseUser");
+        assertEquals("pgid_CaseUser",
+                string("SELECT username FROM sys_user WHERE id = ?", caseUserId),
+                "表达式唯一索引不应改写原始大小写显示值");
+
+        // 登录按 LOWER(username) 匹配：任意大小写都能登录同一账号。
+        String userToken = login("PGID_CASEUSER", PLAIN_PASSWORD);
+        assertTrue(userToken != null && !userToken.isBlank());
+
+        // 新增与改名查重都不区分大小写：大小写不同的同名一律 201 拒绝。
+        saveUser(admin, "pgid_caseuser", "PGID重名", null, null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户名已存在"));
+        assertEquals(1, count(
+                "SELECT COUNT(*) FROM sys_user WHERE LOWER(username) = LOWER('pgid_caseuser')"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + userId("pgid_case_other")
+                                + ",\"username\":\"PGID_CASEUSER\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户名已存在"));
+        assertEquals("pgid_case_other",
+                string("SELECT username FROM sys_user WHERE id = ?", userId("pgid_case_other")));
+
+        // 数据库兜底：绕过服务直接插入大小写不同的同名行仍被表达式唯一索引拒绝。
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO sys_user (username, password, name, status, is_deleted) "
+                        + "VALUES ('PGID_CASEUSER', '', 'PGID重复插入', 1, 0)"));
+
+        // 按用户名批读（待处理名单显示名）也按大小写不敏感匹配。
+        List<SysUser> matched = sysUserService.listByUsernames(
+                List.of("PGID_CASEUSER", "pgid_no_such"));
+        assertEquals(1, matched.size());
+        assertEquals(caseUserId, matched.get(0).getId().longValue());
+    }
+
+    @Test
+    void auditListsOrderNullCreateTimesLastOnPostgres() throws Exception {
+        String admin = login("admin", PLAIN_PASSWORD);
+
+        jdbcTemplate.update("INSERT INTO sys_login_log (username, user_id, dept_id, ip, browser, os, "
+                        + "status, msg, create_time) VALUES (?, 1, NULL, ?, 'Chrome', 'Windows', 0, NULL, ?)",
+                "pgid_log_late", "203.0.113.71", Timestamp.valueOf("2026-06-02 10:00:00"));
+        jdbcTemplate.update("INSERT INTO sys_login_log (username, user_id, dept_id, ip, browser, os, "
+                        + "status, msg, create_time) VALUES (?, 1, NULL, ?, 'Chrome', 'Windows', 0, NULL, NULL)",
+                "pgid_log_none", "203.0.113.72");
+
+        mockMvc.perform(get("/admin/system/sysLoginLog/1/10").header("token", admin)
+                        .param("username", "pgid_log_"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records[0].username").value("pgid_log_late"))
+                .andExpect(jsonPath("$.data.records[1].username").value("pgid_log_none"));
+        mockMvc.perform(get("/admin/system/sysLoginLog/1/1").header("token", admin)
+                        .param("username", "pgid_log_"))
+                .andExpect(jsonPath("$.data.records[0].username").value("pgid_log_late"));
+
+        jdbcTemplate.update("INSERT INTO sys_oper_log (title, business_type, method, request_method, "
+                        + "oper_id, oper_name, oper_url, oper_ip, result_code, result_message, status, "
+                        + "cost_time, create_time) VALUES ('PGID空时间日志', 1, 'm', 'GET', 1, ?, "
+                        + "'/x', '127.0.0.1', 200, '成功', 0, 1, ?)",
+                "pgid_oper_late", Timestamp.valueOf("2026-06-02 10:00:00"));
+        jdbcTemplate.update("INSERT INTO sys_oper_log (title, business_type, method, request_method, "
+                        + "oper_id, oper_name, oper_url, oper_ip, result_code, result_message, status, "
+                        + "cost_time, create_time) VALUES ('PGID空时间日志', 1, 'm', 'GET', 1, ?, "
+                        + "'/x', '127.0.0.1', 200, '成功', 0, 1, NULL)",
+                "pgid_oper_none");
+        mockMvc.perform(get("/admin/system/sysOperLog/1/10").header("token", admin)
+                        .param("operName", "pgid_oper_"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records[0].operName").value("pgid_oper_late"))
+                .andExpect(jsonPath("$.data.records[1].operName").value("pgid_oper_none"));
     }
 
     private ResultActions saveUser(String token, String username, String name, String phone, Long deptId)

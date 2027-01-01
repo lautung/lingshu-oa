@@ -66,8 +66,8 @@ class PostgresBaselineDbVerification {
         String pgDatabase = PostgresTestDatabase.createEmptyDatabase("pg_baseline");
         Flyway pgFlyway = PostgresTestDatabase.flyway(pgDatabase, MIGRATION_LOCATION);
         MigrateResult pgResult = pgFlyway.migrate();
-        assertEquals(2, pgResult.migrationsExecuted, "PG 空库应执行 V1 基线与 V2 唯一约束");
-        assertEquals("2", pgFlyway.info().current().getVersion().getVersion());
+        assertEquals(3, pgResult.migrationsExecuted, "PG 空库应执行 V1 基线、V2 唯一约束与 V3 兼容口径");
+        assertEquals("3", pgFlyway.info().current().getVersion().getVersion());
 
         Snapshot pg = snapshot(PostgresTestDatabase.connect(pgDatabase));
         assertEquals(64, pg.tables().size(), "PG V1 应包含最终 64 张业务表");
@@ -82,12 +82,12 @@ class PostgresBaselineDbVerification {
     void postgresBaselineMigrationIsIdempotent() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_idempotent");
         Flyway first = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
-        assertEquals(2, first.migrate().migrationsExecuted, "空库首次迁移执行 V1 + V2");
+        assertEquals(3, first.migrate().migrationsExecuted, "空库首次迁移执行 V1 + V2 + V3");
 
         Snapshot before = snapshot(PostgresTestDatabase.connect(database));
         Flyway second = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
         assertEquals(0, second.migrate().migrationsExecuted, "重复启动/重复 migrate 不应再执行迁移");
-        assertEquals(2, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
+        assertEquals(3, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
                 "重复 migrate 不应写入新的迁移记录");
         Snapshot after = snapshot(PostgresTestDatabase.connect(database));
         assertEquals(before.counts(), after.counts(), "重复迁移后行数不应变化");
@@ -150,7 +150,8 @@ class PostgresBaselineDbVerification {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_demo");
         Flyway flyway = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION,
                 DEMO_MIGRATION_LOCATION);
-        assertEquals(11, flyway.migrate().migrationsExecuted, "PG 演示路径应执行 V1 + V2 + 9 个演示迁移");
+        assertEquals(12, flyway.migrate().migrationsExecuted,
+                "PG 演示路径应执行 V1 + V2 + V3 + 9 个演示迁移");
         assertEquals("159", flyway.info().current().getVersion().getVersion());
 
         try (Connection connection = PostgresTestDatabase.connect(database)) {
@@ -244,6 +245,32 @@ class PostgresBaselineDbVerification {
             statement.executeUpdate("DELETE FROM sys_user_role WHERE user_id = 1 AND role_id = 2");
             assertEquals(1, statement.executeUpdate(
                     "INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (1, 2, 0)"));
+        }
+    }
+
+    @Test
+    void postgresUsernameUniqueIndexIsCaseInsensitiveAndAllowsMultipleNulls() throws Exception {
+        String database = PostgresTestDatabase.createEmptyDatabase("pg_username_ci");
+        PostgresTestDatabase.flyway(database, MIGRATION_LOCATION).migrate();
+
+        try (Connection connection = PostgresTestDatabase.connect(database);
+             Statement statement = connection.createStatement()) {
+            // 种子 admin 已存在：V3 的 LOWER(username) 表达式唯一索引必须拒绝大小写不同的同名行。
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                    "INSERT INTO sys_user (username, name, status) VALUES ('ADMIN', '大写重名', 1)"));
+            // NULL 不参与唯一冲突：软删让位把 username 置空后允许多行并存。
+            assertEquals(1, statement.executeUpdate(
+                    "INSERT INTO sys_user (username, name, status) VALUES (NULL, '空名一', 1)"));
+            assertEquals(1, statement.executeUpdate(
+                    "INSERT INTO sys_user (username, name, status) VALUES (NULL, '空名二', 1)"));
+            // 原始大小写保留，写入与查询按 LOWER(username) 命中同一条。
+            assertEquals(1, statement.executeUpdate(
+                    "INSERT INTO sys_user (username, name, status) VALUES ('MixedCase', '混合大小写', 1)"));
+            try (ResultSet rs = statement.executeQuery(
+                    "SELECT COUNT(*) FROM sys_user WHERE LOWER(username) = LOWER('mixedcase')")) {
+                assertTrue(rs.next());
+                assertEquals(1, rs.getInt(1));
+            }
         }
     }
 

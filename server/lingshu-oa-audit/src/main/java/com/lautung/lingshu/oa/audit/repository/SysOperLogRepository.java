@@ -21,7 +21,7 @@ import java.util.Optional;
 @Repository
 public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOperLog> {
 
-    /** 分页列表：数据范围与过滤条件同源，稳定排序 {@code create_time DESC, id DESC}（ADR 0045）。 */
+    /** 分页列表：数据范围与过滤条件同源，稳定排序 {@code create_time DESC NULLS LAST, id DESC}（ADR 0045；#639 review）。 */
     public IPage<SysOperLog> pageByFilter(
             Page<SysOperLog> page, SysOperLogQueryVo query, DataScope scope) {
         LambdaQueryWrapper<SysOperLog> wrapper = new LambdaQueryWrapper<>();
@@ -49,7 +49,7 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
             }
         }
         AuditDataScope.apply(wrapper, scope, SysOperLog::getDeptId, SysOperLog::getOperId);
-        wrapper.orderByDesc(SysOperLog::getCreateTime).orderByDesc(SysOperLog::getId);
+        wrapper.last("ORDER BY create_time DESC NULLS LAST, id DESC");
         return baseMapper.selectPage(page, wrapper);
     }
 

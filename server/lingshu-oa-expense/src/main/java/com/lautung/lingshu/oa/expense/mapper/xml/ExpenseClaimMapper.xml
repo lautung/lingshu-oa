@@ -44,7 +44,7 @@
             </if>
         </where>
         <!-- 未提交草稿 submit_time 为空：MySQL 降序把 NULL 排最后，PostgreSQL 默认排最前；
-             CASE 显式归后保持三库口径一致（#639 T04）。 -->
-        order by case when c.submit_time is null then 1 else 0 end, c.submit_time desc, c.id desc
+             NULLS LAST 显式归后对齐旧口径（#639 review，ADR 0111）。 -->
+        order by c.submit_time desc nulls last, c.id desc
     </select>
 </mapper>

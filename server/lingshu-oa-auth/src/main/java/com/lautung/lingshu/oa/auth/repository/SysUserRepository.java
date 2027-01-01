@@ -28,10 +28,10 @@ import java.util.Set;
 @Repository
 public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
 
-    /** 按用户名查用户（登录/演示种子）。 */
+    /** 按用户名查用户（登录/演示种子）；大小写不敏感（旧 MySQL 排序规则口径，#639 review）。 */
     public SysUser findByUsername(String username) {
         return baseMapper.selectOne(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getUsername, username));
+                .apply("LOWER(username) = LOWER({0})", username));
     }
 
     /** 查询未软删用户的会话核验状态（status + token_version）；不存在或已删返回 empty。 */
@@ -61,14 +61,22 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         if (distinct.isEmpty()) {
             return List.of();
         }
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < distinct.size(); i++) {
+            if (i > 0) {
+                placeholders.append(',');
+            }
+            placeholders.append("LOWER({").append(i).append("})");
+        }
+        // 用户名比较大小写不敏感（旧 MySQL 排序规则口径，#639 review）。
         return baseMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                .in(SysUser::getUsername, distinct));
+                .apply("LOWER(username) IN (" + placeholders + ")", distinct.toArray()));
     }
 
-    /** 用户名是否已存在；编辑时排除自身行。 */
+    /** 用户名是否已存在（大小写不敏感，#639 review）；编辑时排除自身行。 */
     public boolean existsByUsernameExcluding(String username, Long excludeId) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getUsername, username);
+                .apply("LOWER(username) = LOWER({0})", username);
         if (excludeId != null) {
             wrapper.ne(SysUser::getId, excludeId);
         }

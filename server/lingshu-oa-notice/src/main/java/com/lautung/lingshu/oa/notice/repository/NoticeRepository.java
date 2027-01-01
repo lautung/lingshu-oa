@@ -57,7 +57,10 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
         return count == null ? 0L : count;
     }
 
-    /** 管理列表：标题/类型/状态过滤，排除软删；{@code create_time DESC, id DESC}。 */
+    /**
+     * 管理列表：标题/类型/状态过滤，排除软删；{@code create_time DESC NULLS LAST, id DESC}
+     * （旧 MySQL 降序把 NULL 排最后，#639 review；索引由 V3 改为匹配该顺序）。
+     */
     public IPage<Notice> pageAdmin(
             Page<Notice> page, String title, Integer type, Integer status) {
         LambdaQueryWrapper<Notice> query = withListColumns(new LambdaQueryWrapper<>());
@@ -72,7 +75,7 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
         if (status != null) {
             query.eq(Notice::getStatus, status);
         }
-        query.orderByDesc(Notice::getCreateTime).orderByDesc(Notice::getId);
+        query.last("ORDER BY create_time DESC NULLS LAST, id DESC");
         return baseMapper.selectPage(page, query);
     }
 

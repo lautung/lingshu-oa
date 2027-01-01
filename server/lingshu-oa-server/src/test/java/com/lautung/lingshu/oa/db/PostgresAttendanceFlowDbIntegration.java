@@ -1111,6 +1111,30 @@ class PostgresAttendanceFlowDbIntegration {
     // ------------------------------------------------------------------
 
     @Test
+    void attendanceLedgerOrdersNullCreateTimesLastOnPostgres() throws Exception {
+        long annualId = leaveTypeId("年假");
+        long target = 41190L;
+        insertUser(target, "pgatt_null_ledger", "PGATT空时间", DEPT_ROOT, 1);
+        long timed = insertLedgerRow(target, annualId, 1, "1.00", null, null, 1L,
+                "有时间流水", RECENT_DAY);
+        long undated = insertLedgerRow(target, annualId, 1, "2.00", null, null, 1L,
+                "无时间流水", RECENT_DAY);
+        jdbcTemplate.update("UPDATE attendance_leave_ledger SET create_time = NULL WHERE id = ?", undated);
+
+        mockMvc.perform(get("/admin/attendance/ledger/1/50").header("token", adminToken)
+                        .param("leaveTypeId", String.valueOf(annualId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records[0].id").value((int) timed))
+                .andExpect(jsonPath("$.data.records[1].id").value((int) undated));
+        mockMvc.perform(get("/admin/attendance/ledger/1/1").header("token", adminToken)
+                        .param("leaveTypeId", String.valueOf(annualId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records[0].id").value((int) timed));
+    }
+
+    @Test
     void attendanceWithdrawResubmitRollbackAndConcurrencyOnPostgres() throws Exception {
         long annualId = leaveTypeId("年假");
         long personalId = leaveTypeId("事假");

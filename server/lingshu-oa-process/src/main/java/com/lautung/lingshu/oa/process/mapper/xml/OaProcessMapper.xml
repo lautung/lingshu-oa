@@ -45,10 +45,10 @@
             <if test="vo.status != null and vo.status != ''">
                 and a.status = #{vo.status}
             </if>
-            <if test="vo.createTimeBegin != null and vo.createTimeBegin != ''">
+            <if test="vo.createTimeBeginTimestamp != null">
                 and a.create_time &gt;= #{vo.createTimeBeginTimestamp}
             </if>
-            <if test="vo.createTimeEnd != null and vo.createTimeEnd != ''">
+            <if test="vo.createTimeEndTimestamp != null">
                 and a.create_time &lt;= #{vo.createTimeEndTimestamp}
             </if>
             <!-- 配置实例查询的数据范围（ADR 0053/0057）：部门列 = 发起人部门 d.dept_id，
@@ -77,11 +77,12 @@
             </if>
         </where>
         <!-- 已发起与配置实例查询共用这条读：显式最新在前（#179），同刻由审批 id 决胜；
-             已发起侧排序由 idx_oa_process_user_create_time 反向扫描支撑（V108，#185；
-             切换 PostgreSQL 后仅保留索引，移除 MySQL 专用的 optimizer hint）。
+             可空 create_time 沿用旧 MySQL 的 NULL 排最后（#639 review），由
+             idx_oa_process_user_create_time (user_id, create_time DESC NULLS LAST, id DESC) 直接保序
+             （V3；切换 PostgreSQL 后移除 MySQL 专用的 optimizer hint）。
              存活过滤是残余谓词（#198）：索引刻意不含 is_deleted——把等值列插进去会破坏排序匹配；
-             已删行数为 0 时反向扫描 + 残余过滤 + LIMIT 提前终止与加过滤前同形，故不另做 EXPLAIN 取证。 -->
-        order by a.create_time desc, a.id desc
+             已删行数为 0 时索引扫描 + 残余过滤 + LIMIT 提前终止与加过滤前同形。 -->
+        order by a.create_time desc nulls last, a.id desc
     </select>
 
     <!-- 待处理回查：按 businessKey 集合一次取回整页行，跳过已删审批行，服务层按引擎顺序重排。 -->
@@ -124,12 +125,12 @@
               where r.operate_user_id = #{userId} and r.is_deleted = 0
                 and r.action_type in ('APPROVE', 'REJECT')
               group by r.process_id
-              order by last_time desc, r.process_id desc
+              order by last_time desc nulls last, r.process_id desc
               limit #{limit} offset #{offset}) p
                  join oa_process a on a.id = p.process_id
             <include refid="approvalRowJoins"/>
         where <include refid="approvalRowLiveness"/>
-        order by p.last_time desc, a.id desc
+        order by p.last_time desc nulls last, a.id desc
     </select>
 
     <!-- 抄送我的计数：total=去重审批数（同一审批多种来源抄送只计一次），原生 SQL 不走分页插件（#122 口径）。
@@ -149,7 +150,7 @@
                  join oa_process a on a.id = g.process_id
             <include refid="approvalRowJoins"/>
         where g.user_id = #{userId} and g.is_deleted = 0 and <include refid="approvalRowLiveness"/>
-        order by a.create_time desc, a.id desc
+        order by a.create_time desc nulls last, a.id desc
         limit #{limit} offset #{offset}
     </select>
 

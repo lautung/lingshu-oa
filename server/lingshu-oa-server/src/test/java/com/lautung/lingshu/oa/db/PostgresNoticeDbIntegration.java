@@ -18,6 +18,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.sql.Timestamp;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -248,6 +249,47 @@ class PostgresNoticeDbIntegration {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.total").value(2));
+    }
+
+    @Test
+    void adminListOrdersNullCreateTimesLastOnPostgres() throws Exception {
+        String admin = adminToken();
+        long timedId = createNotice(admin, "PGNOTICE 空时间有");
+        long nullId = createNotice(admin, "PGNOTICE 空时间无");
+        jdbcTemplate.update("UPDATE oa_notice SET create_time = ? WHERE id = ?",
+                Timestamp.valueOf("2026-06-02 10:00:00"), timedId);
+        jdbcTemplate.update("UPDATE oa_notice SET create_time = NULL WHERE id = ?", nullId);
+
+        mockMvc.perform(get("/admin/system/notices")
+                        .param("title", "PGNOTICE 空时间")
+                        .param("page", "1").param("limit", "10")
+                        .header("token", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records[0].id").value((int) timedId))
+                .andExpect(jsonPath("$.data.records[1].id").value((int) nullId));
+        mockMvc.perform(get("/admin/system/notices")
+                        .param("title", "PGNOTICE 空时间")
+                        .param("page", "1").param("limit", "1")
+                        .header("token", admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records.length()").value(1))
+                .andExpect(jsonPath("$.data.records[0].id").value((int) timedId));
+    }
+
+    private long createNotice(String token, String title) throws Exception {
+        MvcResult created = mockMvc.perform(post("/admin/system/notices")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"" + title + "\",\"type\":1,"
+                                + "\"content\":\"<p>空时间口径</p>\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn();
+        return ((Number) JsonPath.read(
+                created.getResponse().getContentAsString(), "$.data.id")).longValue();
     }
 
     private int receiptCount(long noticeId, long userId) {

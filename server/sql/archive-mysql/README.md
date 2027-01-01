@@ -27,7 +27,7 @@ schema 来源**：
 
 H2 合同测试通过 `application-test.yml` 的 `spring.flyway.locations: classpath:db/h2migration`
 （及演示测试显式 `classpath:db/h2demomigration`）加载这些材料；真实 PostgreSQL 集成测试
-（`make db:integration` / `make db:verify`）逐步替代 H2 模拟，新增测试不再扩展这套历史迁移。
+（`make db-integration` / `make db-verify`）逐步替代 H2 模拟，新增测试不再扩展这套历史迁移。
 MySQL JDBC 驱动（`mysql-connector-j`）、`flyway-mysql` 与 MySQL Testcontainers 依赖已移除。
 
 ## 旧版 Compose / 镜像回滚参考

@@ -42,7 +42,7 @@
   或临时 `ALTER SYSTEM SET log_statement = 'all'; SELECT pg_reload_conf();` 后从慢日志文件查看（用完改回 `none` 并 reload）；对原文跑 `EXPLAIN (ANALYZE, BUFFERS)`。
 - **建索引后必须验证实发 SQL 的执行计划**：优化器可能不选新索引；PostgreSQL 以
   `EXPLAIN (ANALYZE, BUFFERS)` 验证，必要时 `ANALYZE <table>`。历史 MySQL 8.4 的 join 成本
-  经验与 mapper 条件 hint 见 #185 与 `OaProcessMapper.xml` selectProcessPage。
+  经验见 #185（原 `OaProcessMapper.xml` 的 MySQL optimizer hint 已随 #639 切换移除，保留 `idx_oa_process_user_create_time` 索引）。
 
 ## 一轮完整执行
 

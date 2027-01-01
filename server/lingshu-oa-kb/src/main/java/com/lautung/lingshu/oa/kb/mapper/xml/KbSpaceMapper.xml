@@ -16,4 +16,10 @@
           and is_deleted = 0
         for update
     </select>
+    <select id="lockByDocId" resultType="java.lang.Long">
+        select id from kb_space
+        where id = (select space_id from kb_doc where id = #{docId} and is_deleted = 0)
+          and is_deleted = 0
+        for update
+    </select>
 </mapper>

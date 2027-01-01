@@ -31,6 +31,10 @@ public class KbSpaceRepository extends CrudRepository<KbSpaceMapper, KbSpace> {
         return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
     }
 
+    public void lockByDocId(Long docId) {
+        baseMapper.lockByDocId(docId);
+    }
+
     /**
      * 列级更新空间基本信息（#506）：显式 {@code set(description)} 让清空简介写入 {@code NULL}
      * （{@code updateById} 的 NOT_NULL 策略会跳过 null，页面看着清空了刷新又回来）。

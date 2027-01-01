@@ -56,6 +56,11 @@ public class KbDocAttachmentPort implements BusinessAttachmentAccessPort {
     }
 
     @Override
+    public void lockForWrite(Long businessId) {
+        spaceRepository.lockByDocId(businessId);
+    }
+
+    @Override
     public boolean canUpload(SysUser user, Long businessId) {
         if (user == null || user.getId() == null || businessId == null) {
             return false;

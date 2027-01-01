@@ -41,6 +41,9 @@ import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -221,6 +224,49 @@ class PostgresKbVersionDbIntegration {
             assertEquals(1, count(statement, "SELECT COUNT(*) FROM kb_doc_version"));
             assertEquals(6, count(statement, "SELECT COUNT(*) FROM oa_attachment"), "2 源 + 2 版本行 + 已删行 + 草稿行");
         }
+    }
+
+    @Test
+    void uploadConfirmedDuringRestoreRemainsDownloadable() throws Exception {
+        String editor = token(EDITOR_A, "pgkbv_eda");
+        long docId = createPublished(EDITOR_A, "原版", "<p>旧</p>");
+        uploadAndComplete(editor, docId, "replace.pdf", 32);
+        var preview = restore.create(EDITOR_A, docId, 1, 1);
+        long pending = prepareUpload(editor, docId, "concurrent.pdf", 32);
+        try (var pool = Executors.newFixedThreadPool(2);
+             var connection = jdbcTemplate.getDataSource().getConnection();
+             var statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            statement.execute("SELECT id FROM kb_doc WHERE id = " + docId + " FOR UPDATE");
+            var publishing = pool.submit(() -> restore.publish(EDITOR_A, docId, preview.draftId(), 1));
+            try {
+                awaitBlockedOrFinished(publishing, "kb_doc");
+                var confirming = pool.submit(() -> mockMvc.perform(post("/admin/attachments/" + pending + "/complete")
+                        .header("token", editor)).andExpect(jsonPath("$.code").value(200)));
+                awaitBlockedOrFinished(confirming, "kb_space");
+                connection.commit();
+                confirming.get(10, TimeUnit.SECONDS);
+                publishing.get(10, TimeUnit.SECONDS);
+            } finally {
+                connection.rollback();
+            }
+        }
+        mockMvc.perform(post("/admin/attachments/businesses/kb.doc/" + docId + "/" + pending + "/download-url")
+                .header("token", editor)).andExpect(jsonPath("$.code").value(200));
+    }
+
+    private void awaitBlockedOrFinished(Future<?> operation, String table) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!operation.isDone()) {
+            if (Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                    SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                        AND wait_event_type = 'Lock' AND query ILIKE ?)
+                    """, Boolean.class, "%" + table + "%"))) {
+                return;
+            }
+            assertTrue(System.nanoTime() < deadline, table);
+        }
+        operation.get();
     }
 
     @Test
@@ -443,6 +489,14 @@ class PostgresKbVersionDbIntegration {
     }
 
     private long uploadAndComplete(String token, long businessId, String fileName, int sizeBytes) throws Exception {
+        long attachmentId = prepareUpload(token, businessId, fileName, sizeBytes);
+        mockMvc.perform(post("/admin/attachments/" + attachmentId + "/complete").header("token", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        return attachmentId;
+    }
+
+    private long prepareUpload(String token, long businessId, String fileName, int sizeBytes) throws Exception {
         MvcResult grant = mockMvc.perform(post("/admin/attachments/uploads")
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -455,9 +509,6 @@ class PostgresKbVersionDbIntegration {
         long attachmentId = ((Number) JsonPath.read(
                 grant.getResponse().getContentAsString(), "$.data.attachmentId")).longValue();
         objectStore.put(attachmentMapper.selectById(attachmentId).getObjectKey(), sizeBytes, "application/pdf");
-        mockMvc.perform(post("/admin/attachments/" + attachmentId + "/complete").header("token", token))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
         return attachmentId;
     }
 

@@ -201,8 +201,10 @@ class KbDocVersionContractTest {
         assertEquals(6, detailRevision(editor, docId));
         mockMvc.perform(get(path).header("token", reader)).andExpect(jsonPath("$.data.title").value("第二版"));
         mockMvc.perform(get("/admin/kb/images/" + image).header("token", reader)).andExpect(status().isOk());
-        long restored = jdbcTemplate.queryForObject("SELECT id FROM oa_attachment WHERE business_type='kb.doc' "
-                + "AND business_id=? AND status='ATTACHED'", Long.class, docId);
+        var files = mockMvc.perform(get("/admin/attachments/businesses/kb.doc/" + docId).header("token", reader))
+                .andExpect(jsonPath("$.code").value(200)).andExpect(jsonPath("$.data.length()").value(1))
+                .andReturn();
+        long restored = Long.parseLong(JsonPath.read(files.getResponse().getContentAsString(), "$.data[0].id").toString());
         mockMvc.perform(post("/admin/attachments/businesses/kb.doc/" + docId + "/" + restored + "/download-url")
                 .header("token", reader)).andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(get(path + "/versions/diff?from=2&to=6").header("token", editor))

@@ -97,7 +97,7 @@ public class KbDocRestoreService {
             images.rebind(userId, docId, imageIds);
             if (!objectKeys(KbBusinessTypes.KB_DOC, docId).equals(
                     objectKeys(KbBusinessTypes.KB_DOC_VERSION, source.getId()))) {
-                attachments.softDeleteBusinessAttachments(KbBusinessTypes.KB_DOC, docId);
+                attachments.clearAttachedBusinessFiles(KbBusinessTypes.KB_DOC, docId);
                 attachments.copyBusinessAttachmentsSharingObject(KbBusinessTypes.KB_DOC_VERSION,
                         source.getId(), KbBusinessTypes.KB_DOC, docId);
             }

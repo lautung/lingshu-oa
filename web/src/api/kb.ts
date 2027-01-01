@@ -1,4 +1,5 @@
 import request, { requestBinary } from '@/request/request'
+import type { KbRestoreDraft } from '@/config/kb-version'
 import type { AttachmentRecord, AttachmentUploadGrant } from '@/types/domain'
 import { uploadAttachment } from '@/utils/attachments'
 import {
@@ -216,6 +217,37 @@ export function listDocVersions(docId: number): Promise<KbDocVersionRecord[]> {
     url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/versions`,
     method: 'get',
   }).then((res) => res.data ?? [])
+}
+
+export function getRestoreDraft(id: number) {
+  return request<KbRestoreDraft | null>({
+    url: `${WORK_BASE}/docs/${id}/restore-draft`,
+    method: 'get',
+  }).then((res) => res.data)
+}
+
+export function restoreVersion(id: number, version: number, baseRevision: number) {
+  return request<KbRestoreDraft>({
+    url: `${WORK_BASE}/docs/${id}/versions/${version}/restore`,
+    method: 'post',
+    params: { baseRevision },
+  }).then((res) => res.data)
+}
+
+export async function cancelRestore(id: number, draftId: string) {
+  await request({
+    url: `${WORK_BASE}/docs/${id}/restore-draft/cancel`,
+    method: 'post',
+    params: { draftId },
+  })
+}
+
+export async function publishRestore(id: number, draftId: string, baseRevision: number) {
+  await request({
+    url: `${WORK_BASE}/docs/${id}/restore-draft/publish`,
+    method: 'post',
+    params: { draftId, baseRevision },
+  })
 }
 
 /** 文档版本详情（#649，ADR 0110）：标题 / 已消毒正文 / 图片 id / 版本自有附件行；需可读且有效角色 ≥ EDIT。 */

@@ -1,9 +1,10 @@
 import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
 import { computed, ref, type Ref } from 'vue'
 
-import { failureMessage } from '@/request/request-failure'
+import { failureMessage, PermissionRequestFailure } from '@/request/request-failure'
 import type {
   KbDocAttachmentRecord,
+  KbDocFileDiff,
   KbDocVersionDetail,
   KbDocVersionDiff,
   KbDocVersionRecord,
@@ -37,7 +38,24 @@ export interface KbVersionCompareState {
   error: string
 }
 
-export interface KbVersionHistoryAdapter {
+export interface KbRestoreDraft {
+  draftId: string
+  baseRevision: number
+  currentVersion: number
+  source: KbDocVersionDetail
+  attachmentDiff: KbDocFileDiff<KbDocAttachmentRecord>
+}
+
+export interface KbRestoreAdapter {
+  getRestoreDraft(id: number): Promise<KbRestoreDraft | null>
+  restoreVersion(id: number, version: number, baseRevision: number): Promise<KbRestoreDraft>
+  cancelRestore(id: number, draftId: string): Promise<void>
+  publishRestore(id: number, draftId: string, baseRevision: number): Promise<void>
+}
+
+export interface KbVersionHistoryAdapter extends KbRestoreAdapter {
+  getCurrentRevision(id: number): Promise<number | undefined>
+  restored(id: number): Promise<void>
   /** 版本列表（最新在前）；服务端要求可读且有效角色 ≥ EDIT。 */
   listVersions(docId: number): Promise<KbDocVersionRecord[]>
   getVersion(docId: number, versionNo: number): Promise<KbDocVersionDetail>
@@ -107,6 +125,10 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
   const compare = ref<KbVersionCompareState>(emptyCompare())
   const downloading = ref<number | null>(null)
   const downloadError = ref('')
+  const draft = ref<KbRestoreDraft | null>(null)
+  const restoring = ref(false)
+  const restoreError = ref('')
+  const revision = ref<number | undefined>()
 
   let session = 0
   let listSequence = 0
@@ -114,6 +136,13 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
   let compareSequence = 0
   let downloadSequence = 0
 
+  const previewing = computed(
+    () => !!draft.value && selected.value?.versionNo === draft.value.source.versionNo,
+  )
+  const restoreAttachmentDiff = computed(() => draft.value?.attachmentDiff ?? null)
+  const canCompareRestore = computed(
+    () => !!draft.value && draft.value.source.versionNo !== currentVersionNo.value,
+  )
   const isHistorical = computed(
     () =>
       (selected.value?.versionNo ?? 0) !== currentVersionNo.value || currentVersionNo.value === 0,
@@ -142,6 +171,9 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
   }
 
   function invalidate(): void {
+    draft.value = null
+    restoring.value = false
+    restoreError.value = ''
     session += 1
     listSequence += 1
     selectedSequence += 1
@@ -150,8 +182,9 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
   }
 
   /** 打开抽屉并读取版本列表；每次打开都是新会话，之前在途的请求全部作废。 */
-  async function open(id: number, currentVersion: number): Promise<boolean> {
+  async function open(id: number, currentVersion: number, baseRevision?: number): Promise<boolean> {
     invalidate()
+    revision.value = baseRevision
     const ownSession = session
     docId.value = id
     versions.value = []
@@ -174,12 +207,18 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
     loadingVersions.value = true
     versionsError.value = ''
     try {
-      const list = (await adapter.listVersions(id)) || []
+      const [list, active] = await Promise.all([
+        adapter.listVersions(id),
+        revision.value == null ? null : adapter.getRestoreDraft(id),
+      ])
       if (sequence !== listSequence || ownSession !== session) return false
-      versions.value = list
+      versions.value = list || []
+      draft.value = active
+      if (active) currentVersionNo.value = active.currentVersion
       return true
     } catch (error) {
       if (sequence === listSequence && ownSession === session) {
+        if (hideRevokedDraft(error)) return false
         versions.value = []
         versionsError.value = failureMessage(error) || '版本历史加载失败'
       }
@@ -197,6 +236,64 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
     versionsError.value = ''
     loadingVersions.value = false
     backToList()
+  }
+
+  function hideRevokedDraft(error: unknown, creating = false) {
+    if (!draft.value && !creating) return false
+    if (!(error instanceof PermissionRequestFailure) && failureMessage(error) !== '文档不存在')
+      return false
+    close()
+    return true
+  }
+
+  async function compareRestore() {
+    if (!draft.value || !canCompareRestore.value) return
+    setCompareRange(draft.value.source.versionNo, currentVersionNo.value)
+    await loadCompare()
+  }
+
+  function previewRestore() {
+    if (!draft.value) return
+    backToList()
+    selected.value = draft.value.source
+    view.value = 'view'
+  }
+
+  async function changeRestore(action: 'create' | 'cancel' | 'publish') {
+    const id = docId.value
+    const active = draft.value
+    const ownSession = session
+    if (id == null || restoring.value || loadingVersions.value) return
+    restoring.value = true
+    restoreError.value = ''
+    try {
+      if (action === 'create') {
+        if (active || !selected.value || revision.value == null) return
+        const currentRevision = await adapter.getCurrentRevision(id)
+        if (ownSession !== session || currentRevision == null) return
+        revision.value = currentRevision
+        const created = await adapter.restoreVersion(id, selected.value.versionNo, currentRevision)
+        if (ownSession !== session) return
+        draft.value = created
+        previewRestore()
+      } else if (active && action === 'cancel') {
+        await adapter.cancelRestore(id, active.draftId)
+        if (ownSession === session) draft.value = null
+      } else if (active && previewing.value) {
+        await adapter.publishRestore(id, active.draftId, active.baseRevision)
+        if (ownSession !== session) return
+        close()
+        adapter.notify('success', '恢复草稿已发布')
+        await adapter.restored(id)
+      }
+    } catch (error) {
+      if (ownSession !== session) return
+      if (hideRevokedDraft(error, action === 'create')) return
+      restoreError.value = failureMessage(error) || '恢复操作失败'
+      await reload()
+    } finally {
+      if (ownSession === session) restoring.value = false
+    }
   }
 
   /** 查看某一版：读详情并进入单版视图（历史版本顶部提示「这是历史版本」）。 */
@@ -217,6 +314,7 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
       return true
     } catch (error) {
       if (sequence === selectedSequence && ownSession === session) {
+        if (hideRevokedDraft(error)) return false
         selectedError.value = failureMessage(error) || '版本读取失败'
       }
       return false
@@ -279,6 +377,7 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
       return true
     } catch (error) {
       if (sequence === compareSequence && ownSession === session) {
+        if (hideRevokedDraft(error)) return false
         compare.value = {
           ...compare.value,
           loading: false,
@@ -325,6 +424,7 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
       return true
     } catch (error) {
       if (sequence === downloadSequence && ownSession === session) {
+        if (hideRevokedDraft(error)) return false
         downloadError.value = failureMessage(error) || '历史附件下载失败'
       }
       return false
@@ -339,6 +439,18 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
 
   return {
     isOpen,
+    draft,
+    previewing,
+    restoreAttachmentDiff,
+    canCompareRestore,
+    compareRestore,
+    restoring,
+    restoreError,
+    revision,
+    previewRestore,
+    restoreVersion: () => changeRestore('create'),
+    cancelRestore: () => changeRestore('cancel'),
+    publishRestore: () => changeRestore('publish'),
     open,
     docId: docId as Ref<number | null>,
     currentVersionNo,

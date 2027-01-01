@@ -41,6 +41,9 @@ import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -92,6 +95,9 @@ class PostgresKbVersionDbIntegration {
 
     @Autowired
     private KbWorkService workService;
+
+    @Autowired
+    private com.lautung.lingshu.oa.kb.version.service.KbDocRestoreService restore;
 
     @Autowired
     private KbDocRepository docRepository;
@@ -218,6 +224,116 @@ class PostgresKbVersionDbIntegration {
             assertEquals(1, count(statement, "SELECT COUNT(*) FROM kb_doc_version"));
             assertEquals(6, count(statement, "SELECT COUNT(*) FROM oa_attachment"), "2 源 + 2 版本行 + 已删行 + 草稿行");
         }
+    }
+
+    @Test
+    void uploadConfirmedDuringRestoreRemainsDownloadable() throws Exception {
+        String editor = token(EDITOR_A, "pgkbv_eda");
+        long docId = createPublished(EDITOR_A, "原版", "<p>旧</p>");
+        uploadAndComplete(editor, docId, "replace.pdf", 32);
+        var preview = restore.create(EDITOR_A, docId, 1, 1);
+        long pending = prepareUpload(editor, docId, "concurrent.pdf", 32);
+        try (var pool = Executors.newFixedThreadPool(2);
+             var connection = jdbcTemplate.getDataSource().getConnection();
+             var statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            statement.execute("SELECT id FROM kb_doc WHERE id = " + docId + " FOR UPDATE");
+            var publishing = pool.submit(() -> restore.publish(EDITOR_A, docId, preview.draftId(), 1));
+            try {
+                awaitBlockedOrFinished(publishing, "kb_doc");
+                var confirming = pool.submit(() -> mockMvc.perform(post("/admin/attachments/" + pending + "/complete")
+                        .header("token", editor)).andExpect(jsonPath("$.code").value(200)));
+                awaitBlockedOrFinished(confirming, "kb_space");
+                connection.commit();
+                confirming.get(10, TimeUnit.SECONDS);
+                publishing.get(10, TimeUnit.SECONDS);
+            } finally {
+                connection.rollback();
+            }
+        }
+        mockMvc.perform(post("/admin/attachments/businesses/kb.doc/" + docId + "/" + pending + "/download-url")
+                .header("token", editor)).andExpect(jsonPath("$.code").value(200));
+    }
+
+    @Test
+    void uploadConfirmedAfterConcurrentRemoveWithUndeletedTempObjectDoesNotResurrect() throws Exception {
+        String editor = token(EDITOR_A, "pgkbv_eda");
+        long docId = createPublished(EDITOR_A, "并发附件移除", "<p>旧</p>");
+        long pending = prepareUpload(editor, docId, "race.pdf", 32);
+        objectStore.failNextDelete();
+        try (var pool = Executors.newFixedThreadPool(2);
+             var connection = jdbcTemplate.getDataSource().getConnection();
+             var statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            statement.execute("SELECT id FROM kb_space WHERE id = " + spaceId + " FOR UPDATE");
+            Future<MvcResult> removing = pool.submit(() -> mockMvc.perform(delete(
+                            "/admin/attachments/businesses/kb.doc/" + docId + "/" + pending)
+                            .header("token", editor)).andReturn());
+            awaitLockWaiters(1);
+            Future<MvcResult> confirming = pool.submit(() -> mockMvc.perform(post(
+                            "/admin/attachments/" + pending + "/complete")
+                            .header("token", editor)).andReturn());
+            awaitLockWaiters(2);
+            connection.commit();
+            MvcResult removeResult = removing.get(10, TimeUnit.SECONDS);
+            MvcResult confirmResult = confirming.get(10, TimeUnit.SECONDS);
+            assertEquals(200, (int) JsonPath.read(removeResult.getResponse().getContentAsString(), "$.code"));
+            assertEquals(205, (int) JsonPath.read(confirmResult.getResponse().getContentAsString(), "$.code"),
+                    "锁后必须重读附件状态，不得复活已 DELETED 的附件");
+            assertEquals(Attachment.DELETED, attachmentMapper.selectById(pending).getStatus());
+            mockMvc.perform(post("/admin/attachments/businesses/kb.doc/" + docId + "/" + pending + "/download-url")
+                            .header("token", editor))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(205))
+                    .andExpect(jsonPath("$.message").value("没有操作权限"));
+        }
+    }
+
+    private void awaitLockWaiters(int expected) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            int waiters = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM pg_stat_activity
+                    WHERE datname = current_database() AND pid <> pg_backend_pid()
+                        AND wait_event_type = 'Lock' AND query ILIKE '%kb_space%'
+                    """, Integer.class);
+            if (waiters >= expected) {
+                return;
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("等待 " + expected + " 个会话阻塞在 kb_space 锁上超时");
+    }
+
+    private void awaitBlockedOrFinished(Future<?> operation, String table) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!operation.isDone()) {
+            if (Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                    SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+                        AND wait_event_type = 'Lock' AND query ILIKE ?)
+                    """, Boolean.class, "%" + table + "%"))) {
+                return;
+            }
+            assertTrue(System.nanoTime() < deadline, table);
+        }
+        operation.get();
+    }
+
+    @Test
+    void publishAndNormalEditCompeteForOneRevision() throws Exception {
+        long docId = createPublished(EDITOR_A, "原版", "<p>旧</p>");
+        workService.updateDoc(EDITOR_B, updateRequest(docId, "现行", "<p>新</p>", 1));
+        var preview = restore.create(EDITOR_A, docId, 1, 2);
+        List<Throwable> results = ConcurrencyContractSupport.runConcurrent(List.of(
+                () -> restore.publish(EDITOR_A, docId, preview.draftId(), 2),
+                () -> workService.updateDoc(EDITOR_B, updateRequest(docId, "另存", "<p>另存</p>", 2))));
+        assertEquals(1, results.stream().filter(java.util.Objects::isNull).count());
+        assertTrue(results.stream().anyMatch(error -> error instanceof BusinessException business
+                && business.getCode() == 201 && CONFLICT_MESSAGE.equals(business.getMessage())));
+        assertEquals(3, revisionOf(docId));
+        assertEquals(3, currentVersionOf(docId));
+        assertEquals(results.get(0) == null ? "原版" : "另存", workService.getDocDetail(EDITOR_A, docId).getTitle());
+        assertEquals(results.get(0) == null, restore.preview(EDITOR_A, docId) == null);
     }
 
     @Test
@@ -423,6 +539,14 @@ class PostgresKbVersionDbIntegration {
     }
 
     private long uploadAndComplete(String token, long businessId, String fileName, int sizeBytes) throws Exception {
+        long attachmentId = prepareUpload(token, businessId, fileName, sizeBytes);
+        mockMvc.perform(post("/admin/attachments/" + attachmentId + "/complete").header("token", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        return attachmentId;
+    }
+
+    private long prepareUpload(String token, long businessId, String fileName, int sizeBytes) throws Exception {
         MvcResult grant = mockMvc.perform(post("/admin/attachments/uploads")
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -435,9 +559,6 @@ class PostgresKbVersionDbIntegration {
         long attachmentId = ((Number) JsonPath.read(
                 grant.getResponse().getContentAsString(), "$.data.attachmentId")).longValue();
         objectStore.put(attachmentMapper.selectById(attachmentId).getObjectKey(), sizeBytes, "application/pdf");
-        mockMvc.perform(post("/admin/attachments/" + attachmentId + "/complete").header("token", token))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
         return attachmentId;
     }
 
@@ -451,6 +572,7 @@ class PostgresKbVersionDbIntegration {
     }
 
     private void resetFixtures() {
+        jdbcTemplate.update("DELETE FROM kb_doc_restore_draft");
         jdbcTemplate.update("DELETE FROM oa_attachment");
         jdbcTemplate.update("DELETE FROM kb_image");
         jdbcTemplate.update("DELETE FROM kb_doc_member");

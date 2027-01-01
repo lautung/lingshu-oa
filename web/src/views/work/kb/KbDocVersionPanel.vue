@@ -22,7 +22,34 @@ onBeforeUnmount(state.close)
     destroy-on-close
     @close="state.close"
   >
-    <section v-loading="state.loadingVersions || state.loadingSelected" class="versions">
+    <section
+      v-loading="state.loadingVersions || state.loadingSelected || state.restoring"
+      class="versions"
+    >
+      <p v-if="state.restoreError" role="alert">{{ state.restoreError }}</p>
+      <section v-if="state.draft" aria-label="恢复草稿">
+        <p v-if="state.previewing" role="status">
+          恢复草稿预览 · 来源 V{{ state.draft.source.versionNo }}。确认发布前，读者仍看到 V{{
+            state.currentVersionNo
+          }}。
+        </p>
+        <el-button v-else @click="state.previewRestore">预览恢复草稿</el-button>
+        <section v-if="state.restoreAttachmentDiff" aria-label="当前附件差异">
+          <p>恢复草稿 → 当前文档附件（含未增版的变更）</p>
+          <template v-for="(label, group) in groups" :key="group">
+            <p v-for="file in state.restoreAttachmentDiff[group]" :key="file.id" :class="group">
+              {{ label }} · {{ file.fileName }}
+            </p>
+          </template>
+        </section>
+        <el-button v-if="state.canCompareRestore" @click="state.compareRestore"
+          >与当前版本快照对比</el-button
+        >
+        <el-button @click="state.cancelRestore">取消恢复</el-button>
+        <el-button v-if="state.previewing" type="primary" @click="state.publishRestore"
+          >确认发布</el-button
+        >
+      </section>
       <p v-if="state.downloadError" role="alert">{{ state.downloadError }}</p>
       <p v-if="state.versionsError" role="alert">
         {{ state.versionsError }} <el-button @click="state.reload()">重试</el-button>
@@ -50,8 +77,11 @@ onBeforeUnmount(state.close)
         </article>
       </template>
       <article v-else-if="state.view === 'view' && state.selected">
-        <p v-if="state.isHistorical" role="status">
+        <p v-if="state.isHistorical && !state.previewing" role="status">
           这是历史版本，当前为 V{{ state.currentVersionNo }}
+          <el-button v-if="state.revision != null && !state.draft" @click="state.restoreVersion"
+            >恢复为草稿</el-button
+          >
         </p>
         <h2>V{{ state.selected.versionNo }} · {{ state.selected.title }}</h2>
         <SafeRichText

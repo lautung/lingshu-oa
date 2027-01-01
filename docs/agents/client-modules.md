@@ -6,7 +6,8 @@
 
 | module | interface / seam | 职责 |
 |---|---|---|
-| `src/config/kb-version.ts` | `createKbVersionHistory(adapter)` / `resolveStaleVersionOpen` | `src/config/kb.ts` 的 `createKbWork` 管理文档与版本深链；`src/views/work/kb/KbDocVersionPanel.vue` 绑定版本列表、单版阅读、并排与行内对比。`src/api/kb.ts` 的 `getDocVersion`、`diffDocVersions`、`getVersionAttachmentDownloadUrl` 按请求鉴权；切换会话丢弃迟到结果。 |
+| `src/views/work/kb/KbDocVersionPanel.vue` | `createKbVersionHistory` 的 `restoreVersion` / `previewRestore` / `cancelRestore` / `publishRestore` | `src/api/kb.ts` 传草稿标识和原始基线；冲突保留预览，刷新 `restoreAttachmentDiff`（来源快照 → 当前实际附件，版本号相同也展示），快照对比独立。发布成功由 `createKbWork` 重读详情与树。 |
+| `src/config/kb-version.ts` | `createKbVersionHistory(adapter)` / `resolveStaleVersionOpen` | `src/config/kb.ts` 的 `createKbWork` 管理文档与版本深链；`src/views/work/kb/KbDocVersionPanel.vue` 绑定版本列表、单版阅读、并排与行内对比。`src/api/kb.ts` 的 `getDocVersion`、`diffDocVersions`、`getVersionAttachmentDownloadUrl` 按请求鉴权；切换会话丢弃迟到结果；恢复草稿取消后重新建稿先经 `getCurrentRevision` 重读最新 `revision`。 |
 | `src/recognition/index.ts` | `createRecognition(adapter)`；`capture()` / `assertCurrent()` / `recognize()` / `reject()` | 进入身份（generation + entryId）、迟到结果归属与 `/info` 形状校验（`userId`/`roles`/`permissions`/`menus`，`userId` 供办事详情按身份过滤候选人） |
 | `src/request/request.ts` | `configureRequest(recognition, options?)` / `configureSafeAuthHandler` → 默认导出 `request`；`createRequestClient` | 纯传输（ADR 0048/0079）:axios 实例、附头、拦截器骨架、200 直通与转发、208 交由续期裁决与 210 二级认证引导回调；续期与失败分类外置 |
 | `src/request/renewal.ts` | `createRenewal(recognition, resend)` → `onExpired(config, context, response?)`；`setRequestToken` / `isAuthentication` | 续期状态机唯一 owner:单飞去重、换头重放、认证端点及 `BE_REPLACED`/`KICK_OUT` 豁免；208 的决策与执行（ADR 0048/0079） |

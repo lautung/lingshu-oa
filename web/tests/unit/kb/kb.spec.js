@@ -122,6 +122,7 @@ function kbHarness(options = {}) {
     withdrawDoc: vi.fn(async (docId) => kbDetail(docId, { status: 0, canWithdraw: false })),
     removeDoc: vi.fn(async () => undefined),
     listDocVersions: vi.fn(async () => []),
+    getRestoreDraft: vi.fn(async () => null),
     diffDocAgainstCurrent: vi.fn(async () => ({
       fromVersionNo: 2,
       toVersionNo: 2,
@@ -1349,6 +1350,7 @@ describe('kb views', () => {
       requests.push(url)
       if (url.endsWith('/spaces')) return ok([kbSpace(1)])
       if (url.endsWith('/tree')) return ok([kbNode(200, { canEdit })])
+      if (url.endsWith('/restore-draft')) return ok(null)
       if (url.endsWith('/versions')) return ok([{ versionNo: 2 }, { versionNo: 1 }])
       if (url.endsWith('/versions/diff'))
         return ok({
@@ -2027,6 +2029,7 @@ describe('kb views', () => {
           }),
         )
       }
+      if (config.url?.endsWith('/restore-draft')) return ok(null)
       if (config.url?.endsWith('/admin/kb/work/docs/200/versions') && config.method === 'get') {
         return ok([
           {

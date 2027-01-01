@@ -65,6 +65,7 @@ function harness(options = {}) {
     getAttachmentDownloadUrl: vi.fn(async () => 'http://localhost/download/x'),
     notify: vi.fn((type, message) => notices.push({ type, message })),
     openUrl: vi.fn((url) => openedUrls.push(url)),
+    getCurrentRevision: vi.fn(async () => 8),
     ...options,
   }
   const history = createKbVersionHistory(adapter)
@@ -76,6 +77,146 @@ afterEach(() => {
 })
 
 describe('kb version history state machine', () => {
+  it('does not retain a preview when a subsequent version read is denied', async () => {
+    const { history } = harness({
+      getRestoreDraft: async () => ({
+        draftId: 'old',
+        baseRevision: 3,
+        currentVersion: 3,
+        source: detail(1),
+      }),
+      getVersion: vi.fn().mockRejectedValue(new PermissionRequestFailure('没有操作权限')),
+    })
+    await history.open(7, 3, 3)
+    await history.viewVersion(2)
+    expect(history.draft.value).toBeNull()
+    expect(history.versions.value).toEqual([])
+  })
+
+  it('refreshes live attachment differences on conflict even at the same version', async () => {
+    const draft = { draftId: 'same', baseRevision: 8, currentVersion: 3, source: detail(3) }
+    const attachmentDiff = {
+      added: [{ id: 9, fileName: 'concurrent.pdf' }],
+      removed: [{ id: 8, fileName: 'old.pdf' }],
+      unchanged: [],
+    }
+    const { history } = harness({
+      getRestoreDraft: vi
+        .fn()
+        .mockResolvedValueOnce(draft)
+        .mockResolvedValue({ ...draft, attachmentDiff }),
+      publishRestore: vi
+        .fn()
+        .mockRejectedValue(new BusinessRequestFailure('retryable', '文档已被他人修改', 201)),
+    })
+    await history.open(7, 3, 8)
+    history.previewRestore()
+    await history.publishRestore()
+    expect(history.previewing.value).toBe(true)
+    expect(history.restoreAttachmentDiff.value).toEqual(attachmentDiff)
+    history.backToList()
+    expect(history.previewing.value).toBe(false)
+    history.close()
+    expect(history.restoreAttachmentDiff.value).toBeNull()
+  })
+
+  it('keeps a conflicted preview for comparison and clears it on permission loss', async () => {
+    const draft = { draftId: 'abc', baseRevision: 8, currentVersion: 4, source: detail(1) }
+    const { history } = harness({
+      getRestoreDraft: vi.fn(async () => draft),
+      publishRestore: vi
+        .fn()
+        .mockRejectedValue(new BusinessRequestFailure('retryable', '文档已被他人修改', 201)),
+      cancelRestore: vi.fn().mockRejectedValue(new PermissionRequestFailure('没有操作权限')),
+    })
+    await history.open(7, 3, 8)
+    history.previewRestore()
+    await history.publishRestore()
+    expect(history.restoreError.value).toContain('文档已被他人修改')
+    expect(history.draft.value.source.versionNo).toBe(1)
+    expect(history.currentVersionNo.value).toBe(4)
+    await history.cancelRestore()
+    expect(history.selected.value).toBeNull()
+    expect(history.draft.value).toBeNull()
+    expect(history.isOpen.value).toBe(false)
+  })
+
+  it('drops a late restore after switching documents', async () => {
+    const pending = deferred()
+    const { history } = harness({
+      getRestoreDraft: vi.fn(async () => null),
+      restoreVersion: () => pending.promise,
+    })
+    await history.open(7, 3, 8)
+    await history.viewVersion(1)
+    const creating = history.restoreVersion()
+    await history.open(9, 2, 5)
+    pending.resolve({ draftId: 'old', source: detail(1) })
+    await creating
+    expect(history.draft.value).toBeNull()
+    expect(history.selected.value).toBeNull()
+  })
+
+  it('previews, cancels and publishes only the confirmed draft with its original revision', async () => {
+    const draft = { draftId: 'abc', baseRevision: 8, currentVersion: 3, source: detail(1) }
+    const { history, adapter } = harness({
+      getRestoreDraft: vi.fn(async () => null),
+      restoreVersion: vi.fn(async () => draft),
+      cancelRestore: vi.fn(),
+      publishRestore: vi.fn(),
+      restored: vi.fn(),
+    })
+    await history.open(7, 3, 8)
+    await history.viewVersion(1)
+    await history.restoreVersion()
+    expect(adapter.restoreVersion).toHaveBeenCalledWith(7, 1, 8)
+    expect(history.draft.value.source.title).toBe('V1 标题')
+    expect(adapter.publishRestore).not.toHaveBeenCalled()
+    await history.cancelRestore()
+    expect(adapter.cancelRestore).toHaveBeenCalledWith(7, 'abc')
+    expect(history.draft.value).toBeNull()
+    await history.restoreVersion()
+    await history.publishRestore()
+    expect(adapter.publishRestore).toHaveBeenCalledWith(7, 'abc', 8)
+    expect(adapter.restored).toHaveBeenCalledWith(7)
+    expect(history.isOpen.value).toBe(false)
+  })
+
+  it('uses a refreshed document revision when recreating after a publish conflict and cancel', async () => {
+    const draft = { draftId: 'abc', baseRevision: 8, currentVersion: 3, source: detail(1) }
+    let currentRevision = 8
+    const { history, adapter } = harness({
+      getCurrentRevision: vi.fn(async () => currentRevision),
+      getRestoreDraft: vi.fn(async () => draft),
+      restoreVersion: vi.fn(async (_id, versionNo, baseRevision) => ({
+        ...draft,
+        baseRevision,
+        source: detail(versionNo),
+      })),
+      cancelRestore: vi.fn(),
+      publishRestore: vi
+        .fn()
+        .mockRejectedValue(
+          new BusinessRequestFailure('retryable', '文档已被他人修改，请对比后再保存', 201),
+        ),
+    })
+    await history.open(7, 3, 8)
+    await history.viewVersion(1)
+    await history.restoreVersion()
+
+    currentRevision = 9
+    await history.publishRestore()
+    expect(history.restoreError.value).toContain('文档已被他人修改')
+    expect(history.draft.value).not.toBeNull()
+
+    await history.cancelRestore()
+    expect(history.draft.value).toBeNull()
+    await history.restoreVersion()
+
+    expect(adapter.restoreVersion).toHaveBeenLastCalledWith(7, 1, 9)
+    expect(history.draft.value.baseRevision).toBe(9)
+  })
+
   it('loads the version list for the doc and exposes it newest first', async () => {
     const h = harness()
     expect(await h.history.open(7, 3)).toBe(true)

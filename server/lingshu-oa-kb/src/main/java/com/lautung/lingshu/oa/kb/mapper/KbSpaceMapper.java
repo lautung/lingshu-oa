@@ -20,4 +20,6 @@ public interface KbSpaceMapper extends BaseMapper<KbSpace> {
      * 锁后仍按旧快照判「目录是否为空」「是否还有另一名管理员」，两个并发删除/降级会同时通过。
      */
     KbSpace selectByIdForUpdate(@Param("id") Long id);
+
+    Long lockByDocId(@Param("docId") Long docId);
 }

@@ -1,4 +1,8 @@
-import { createKbVersionHistory, resolveStaleVersionOpen } from './kb-version'
+import {
+  createKbVersionHistory,
+  resolveStaleVersionOpen,
+  type KbRestoreAdapter,
+} from './kb-version'
 import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
 import { AttachmentUploadError } from '@/utils/attachments'
 import { computed, reactive, ref } from 'vue'
@@ -431,7 +435,7 @@ export function validateFolderForm(title: string): string | null {
   return null
 }
 
-export interface KbWorkAdapter {
+export interface KbWorkAdapter extends KbRestoreAdapter {
   listSpaces(): Promise<KbSpaceRecord[]>
   getTree(spaceId: number): Promise<KbDocTreeNode[]>
   searchNodes(spaceId: number, keyword: string): Promise<KbDocTreeNode[]>
@@ -522,6 +526,16 @@ export function createKbWork(adapter: KbWorkAdapter) {
   // #648（ADR 0110）：编辑基线冲突态与版本历史抽屉
   const docConflict = ref<KbDocConflictState | null>(null)
   const history = createKbVersionHistory({
+    getRestoreDraft: adapter.getRestoreDraft,
+    restoreVersion: adapter.restoreVersion,
+    cancelRestore: adapter.cancelRestore,
+    publishRestore: adapter.publishRestore,
+    async getCurrentRevision(id) {
+      return (await adapter.getDocDetail(id)).revision
+    },
+    async restored(id) {
+      if (currentDocumentTarget()?.docId === id && (await loadDocDetail(id))) await loadTree()
+    },
     listVersions: adapter.listDocVersions,
     getVersion: (id, version) => adapter.getDocVersion(id, version),
     diffVersions: adapter.diffDocVersions,
@@ -825,7 +839,11 @@ export function createKbWork(adapter: KbWorkAdapter) {
       if (decision.kind === 'stale') adapter.notify('warning', decision.notice)
       if (
         decision.kind === 'history' &&
-        (await history.open(detail.id, decision.currentVersionNo))
+        (await history.open(
+          detail.id,
+          decision.currentVersionNo,
+          detail.status === 1 ? detail.revision : undefined,
+        ))
       ) {
         await history.viewVersion(decision.requestedVersionNo)
       }
@@ -1079,7 +1097,12 @@ export function createKbWork(adapter: KbWorkAdapter) {
     const target = currentDocumentTarget()
     if (!target) return false
     if (!docDetail.value?.canEdit) return false
-    return history.open(target.docId, docDetail.value.currentVersion ?? 0)
+    const detail = docDetail.value
+    return history.open(
+      target.docId,
+      detail.currentVersion ?? 0,
+      detail.status === 1 ? detail.revision : undefined,
+    )
   }
 
   async function publishDoc(): Promise<boolean> {

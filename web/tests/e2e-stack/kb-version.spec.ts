@@ -1,7 +1,77 @@
 import { test, expect } from './helpers/fixtures'
-import { PASSWORD } from './helpers/oracle'
+import { PASSWORD, type AttachmentGrant } from './helpers/oracle'
 import { randomToken } from './helpers/stack'
 import { uiLoginByApiExpectWork } from './helpers/ui'
+
+test('恢复 V2、附件冲突、取消、重新预览再确认发布 V6', async ({ page, oracle, request }) => {
+  const docs = '/admin/kb/work/docs'
+  const spaces = '/admin/kb/spaces'
+  const space = await oracle.call<{ id: number }>('admin', 'post', `${spaces}/save`, {
+    name: `恢复-${randomToken()}`,
+    visibility: 'ALL_READ',
+    adminUserIds: [await oracle.userId('admin', 'admin')],
+  })
+  let path = ''
+  try {
+    const doc = await oracle.call<{ id: number }>('admin', 'post', docs, {
+      spaceId: space.id,
+      parentId: 0,
+      title: '第一版',
+      content: '<p>初版</p>',
+      status: 1,
+    })
+    path = `${docs}/${doc.id}`
+    for (let version = 2; version <= 5; version++) {
+      await oracle.call('admin', 'put', docs, {
+        id: doc.id,
+        title: `版本${version}`,
+        content: `<p>正文${version}</p>`,
+        status: 1,
+      })
+    }
+    const read = () => oracle.call('alice', 'get', path)
+    await uiLoginByApiExpectWork(page, 'admin', PASSWORD)
+    await page.goto(`/work/kb?docId=${doc.id}&version=2`)
+    const drawer = page.getByRole('dialog', { name: '版本历史' })
+    const restore = drawer.getByRole('button', { name: '恢复为草稿' })
+    await restore.click()
+    await expect(drawer.getByText('恢复草稿预览', { exact: false })).toBeVisible()
+    expect(await read()).toMatchObject({ currentVersion: 5, title: '版本5' })
+    const data = Buffer.from('concurrent')
+    const grant = await oracle.call<AttachmentGrant>(
+      'admin',
+      'post',
+      '/admin/attachments/uploads',
+      {
+        businessType: 'kb.doc',
+        businessId: doc.id,
+        fileName: 'concurrent.txt',
+        contentType: 'text/plain',
+        sizeBytes: data.length,
+      },
+    )
+    expect((await request.put(grant.uploadUrl, { data, headers: grant.headers })).ok()).toBeTruthy()
+    await oracle.call('admin', 'post', `/admin/attachments/${grant.attachmentId}/complete`)
+    await drawer.getByRole('button', { name: '确认发布' }).click()
+    await expect(drawer.getByRole('alert')).toContainText('文档已被他人修改')
+    await expect(drawer.getByLabel('当前附件差异')).toContainText('新增 · concurrent.txt')
+    expect(await read()).toMatchObject({ currentVersion: 5, title: '版本5' })
+    await drawer.getByRole('button', { name: '取消恢复' }).click()
+    await expect(restore).toBeVisible()
+    expect(await read()).toMatchObject({ currentVersion: 5 })
+    await restore.click()
+    await drawer.getByRole('button', { name: '确认发布' }).click()
+    await expect(drawer).toBeHidden()
+    await expect(page.getByText('正文2', { exact: true })).toBeVisible()
+    expect(await read()).toMatchObject({ currentVersion: 6, title: '版本2' })
+    expect(await oracle.call('admin', 'get', `${path}/versions/5`)).toMatchObject({
+      title: '版本5',
+    })
+  } finally {
+    if (path) await oracle.call('admin', 'delete', path)
+    await oracle.call('admin', 'delete', `${spaces}/remove/${space.id}`)
+  }
+})
 
 test('历史版本安全展示、文件保留及撤权、归档、删除后拒绝签发', async ({
   page,

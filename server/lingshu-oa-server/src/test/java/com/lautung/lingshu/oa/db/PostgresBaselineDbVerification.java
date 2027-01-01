@@ -45,7 +45,7 @@ class PostgresBaselineDbVerification {
             "expense_claim", "expense_claim_item", "expense_invoice",
             "hr_employee", "hr_employee_change", "hr_employee_contract",
             "hr_resign", "hr_transfer",
-            "kb_doc", "kb_doc_member", "kb_doc_version", "kb_image", "kb_space", "kb_space_member",
+            "kb_doc", "kb_doc_member", "kb_doc_version", "kb_doc_restore_draft", "kb_image", "kb_space", "kb_space_member",
             "meeting_room", "meeting_room_booking",
             "oa_attachment", "oa_business_template", "oa_notice", "oa_notice_image",
             "oa_notice_read", "oa_process", "oa_process_add_sign_task",
@@ -66,12 +66,11 @@ class PostgresBaselineDbVerification {
         String pgDatabase = PostgresTestDatabase.createEmptyDatabase("pg_baseline");
         Flyway pgFlyway = PostgresTestDatabase.flyway(pgDatabase, MIGRATION_LOCATION);
         MigrateResult pgResult = pgFlyway.migrate();
-        assertEquals(4, pgResult.migrationsExecuted,
-                "PG 空库应执行 V1 基线、V2 唯一约束、V3 兼容口径与 V4 知识文档版本（#648）");
-        assertEquals("4", pgFlyway.info().current().getVersion().getVersion());
+        assertEquals(5, pgResult.migrationsExecuted, "PG 空库应执行至 V5 恢复草稿");
+        assertEquals("5", pgFlyway.info().current().getVersion().getVersion());
 
         Snapshot pg = snapshot(PostgresTestDatabase.connect(pgDatabase));
-        assertEquals(65, pg.tables().size(), "PG V1 应包含最终 65 张业务表（含 kb_doc_version，#648）");
+        assertEquals(66, pg.tables().size(), "含 kb_doc_restore_draft");
         assertEquals(EXPECTED_BUSINESS_TABLES, pg.tables(), "PG 业务表集合应与最终结构一致");
 
         try (Connection connection = PostgresTestDatabase.connect(pgDatabase)) {
@@ -83,12 +82,12 @@ class PostgresBaselineDbVerification {
     void postgresBaselineMigrationIsIdempotent() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_idempotent");
         Flyway first = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
-        assertEquals(4, first.migrate().migrationsExecuted, "空库首次迁移执行 V1 + V2 + V3 + V4");
+        assertEquals(5, first.migrate().migrationsExecuted, "空库首次迁移执行 V1 至 V5");
 
         Snapshot before = snapshot(PostgresTestDatabase.connect(database));
         Flyway second = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
         assertEquals(0, second.migrate().migrationsExecuted, "重复启动/重复 migrate 不应再执行迁移");
-        assertEquals(4, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
+        assertEquals(5, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
                 "重复 migrate 不应写入新的迁移记录");
         Snapshot after = snapshot(PostgresTestDatabase.connect(database));
         assertEquals(before.counts(), after.counts(), "重复迁移后行数不应变化");
@@ -151,8 +150,7 @@ class PostgresBaselineDbVerification {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_demo");
         Flyway flyway = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION,
                 DEMO_MIGRATION_LOCATION);
-        assertEquals(14, flyway.migrate().migrationsExecuted,
-                "PG 演示路径应执行 V1 + V2 + V3 + V4 + 10 个演示迁移（含 V160 知识库版本基线回填，#648）");
+        assertEquals(15, flyway.migrate().migrationsExecuted, "PG 演示路径应执行 V1 至 V5 和 10 个演示迁移");
         assertEquals("160", flyway.info().current().getVersion().getVersion());
 
         try (Connection connection = PostgresTestDatabase.connect(database)) {

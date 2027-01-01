@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
 import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
 import com.lautung.lingshu.oa.kb.version.repository.KbDocVersionRepository;
+import com.lautung.lingshu.oa.kb.version.repository.KbDocRestoreDraftRepository;
 import com.lautung.lingshu.oa.kb.version.service.KbDocVersionDigest;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbDocVersion;
@@ -73,6 +74,7 @@ public class KbImageService {
     private final KbPermissionService permissionService;
     private final KbImageStore imageStore;
     private final KbDocVersionRepository versionRepository;
+    private final KbDocRestoreDraftRepository drafts;
     private final KbContentSanitizer contentSanitizer;
 
     public KbImageService(KbImageRepository imageRepository,
@@ -81,6 +83,7 @@ public class KbImageService {
                           KbPermissionService permissionService,
                           KbImageStore imageStore,
                           KbDocVersionRepository versionRepository,
+                          KbDocRestoreDraftRepository drafts,
                           KbContentSanitizer contentSanitizer) {
         this.imageRepository = imageRepository;
         this.docRepository = docRepository;
@@ -88,6 +91,7 @@ public class KbImageService {
         this.permissionService = permissionService;
         this.imageStore = imageStore;
         this.versionRepository = versionRepository;
+        this.drafts = drafts;
         this.contentSanitizer = contentSanitizer;
     }
 
@@ -228,9 +232,12 @@ public class KbImageService {
         }
     }
 
-    /** 该文档全部版本快照 {@code image_ids} 的并集（T10 的恢复草稿引用日后并入这里）。 */
     private Set<Long> imageIdsReferencedByVersions(Long docId) {
         Set<Long> ids = new HashSet<>();
+        var draft = drafts.getById(docId);
+        if (draft != null) {
+            ids.addAll(KbDocVersionDigest.parseIds(draft.getImageIds()));
+        }
         for (KbDocVersion version : versionRepository.listByDocIdOrderByVersionNoDesc(docId)) {
             ids.addAll(KbDocVersionDigest.parseIds(version.getImageIds()));
         }

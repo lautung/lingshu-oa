@@ -157,6 +157,17 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope)));
     }
 
+    /**
+     * 数据范围内用户行锁读（{@code FOR UPDATE}）：并发整体替换用户角色时按用户串行化。
+     * 调用方须保证它是事务内第一条 DB 查询（PostgreSQL READ COMMITTED 下后续查询才会读最新已提交行）。
+     */
+    public Optional<SysUser> findByIdInScopeForUpdate(Long id, DataScope scope) {
+        if (id == null || scope == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope).last("FOR UPDATE")));
+    }
+
     LambdaQueryWrapper<SysUser> buildScopedIdQuery(Long id, DataScope scope) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getId, id);

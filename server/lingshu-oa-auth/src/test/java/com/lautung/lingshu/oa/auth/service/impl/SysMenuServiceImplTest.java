@@ -160,7 +160,7 @@ class SysMenuServiceImplTest {
         SysMenuServiceImpl realGrantService = new SysMenuServiceImpl(
                 menuRepository, roleRepository, roleMenuService, cacheInvalidator,
                 new BackofficeGrant(menuRepository));
-        when(roleRepository.getById(999L)).thenReturn(null);
+        when(roleRepository.findByIdForUpdate(999L)).thenReturn(null);
         AssginMenuVo request = new AssginMenuVo();
         request.setRoleId(999L);
         request.setMenuIdList(List.of(1L, 2L));
@@ -178,7 +178,7 @@ class SysMenuServiceImplTest {
         SysMenuServiceImpl realGrantService = new SysMenuServiceImpl(
                 menuRepository, roleRepository, roleMenuService, cacheInvalidator,
                 new BackofficeGrant(menuRepository));
-        when(roleRepository.getById(5L)).thenReturn(role(5L));
+        when(roleRepository.findByIdForUpdate(5L)).thenReturn(role(5L));
         when(roleMenuService.findByRoleId(5L)).thenReturn(List.of());
 
         SysMenu root = directory(1L, "系统管理");
@@ -217,7 +217,7 @@ class SysMenuServiceImplTest {
         SysMenuServiceImpl realGrantService = new SysMenuServiceImpl(
                 menuRepository, roleRepository, roleMenuService, cacheInvalidator,
                 new BackofficeGrant(menuRepository));
-        when(roleRepository.getById(5L)).thenReturn(role(5L));
+        when(roleRepository.findByIdForUpdate(5L)).thenReturn(role(5L));
         when(roleMenuService.findByRoleId(5L)).thenReturn(List.of());
 
         AssginMenuVo request = new AssginMenuVo();
@@ -237,7 +237,7 @@ class SysMenuServiceImplTest {
         SysMenuServiceImpl realGrantService = new SysMenuServiceImpl(
                 menuRepository, roleRepository, roleMenuService, cacheInvalidator,
                 new BackofficeGrant(menuRepository));
-        when(roleRepository.getById(5L)).thenReturn(role(5L));
+        when(roleRepository.findByIdForUpdate(5L)).thenReturn(role(5L));
         when(roleMenuService.findByRoleId(5L)).thenReturn(List.of());
 
         SysMenu root = directory(1L, "系统管理");

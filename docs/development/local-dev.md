@@ -68,6 +68,7 @@ docker compose -f compose.pg.yaml down --volumes --remove-orphans
 - PG 基线为 `db/pg-migration/V1__baseline_schema_and_seed.sql`：由现有最终结构（64 张业务表 + 索引/约束 + 基础种子）转写为纯 PostgreSQL 方言，含 `vector` / `pg_trgm` / `pg_stat_statements` 三个扩展；会话时区由 Hikari `connection-init-sql` 钉为 `Asia/Shanghai`，容器 `timezone` 同为 `Asia/Shanghai`。
 - 本地直连 PG（不经 Compose）时用 profile `dev,pg`（演示再加 `demo,pg-demo`）并设置 `SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5433/lingshu_oa`、用户名/密码 `lingshu`/`lingshu`；Flyway 在空库执行 V1，Flowable 自动创建 `ACT_*`/`FLW_*` 引擎表，演示 seeder 幂等重锚。
 - 真实数据库迁移验证：`make db-verify` 或 `npx nx run server:db-verify`（原生命令 `mvn -B -ntp -pl lingshu-oa-server -am test -Dtest=PostgresBaselineDbVerification -Dsurefire.failIfNoSpecifiedTests=false`，在 `server/` 目录执行）。需要 Docker：用 Testcontainers 起带 pgvector 的临时 PostgreSQL 与全新 MySQL 8.4 对照基线，不触碰任何本地库/卷。复用容器基座为 `com.lautung.lingshu.oa.support.PostgresTestDatabase`。
+- 真实 PostgreSQL HTTP 合同与并发验证：`make db-integration` 或 `npx nx run server:db-integration`（原生命令 `mvn -B -ntp -pl lingshu-oa-server -am test -Dtest='Postgres*DbIntegration' -Dsurefire.failIfNoSpecifiedTests=false`，在 `server/` 目录执行）。需要 Docker，复用同一 Testcontainers 单例容器：每个测试类在 `@PostgresDbIntegrationTest` 下经 `PostgresDbIntegrationSupport.registerDatabase` 建独立空库并应用 PG V1 基线，跑真实 HTTP 合同与并发写入；新测试类按 `Postgres*DbIntegration` 命名自动纳入。既有 H2 合同测试保持不动。
 
 ## 本地 Node 版本
 

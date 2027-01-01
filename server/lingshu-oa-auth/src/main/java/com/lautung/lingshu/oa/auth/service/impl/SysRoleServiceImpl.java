@@ -194,7 +194,8 @@ public class SysRoleServiceImpl implements SysRoleService {
     @Transactional
     public void doAssign(AssginRoleVo assginRoleVo, DataScope scope) {
         Long targetUserId = assginRoleVo == null ? null : assginRoleVo.getUserId();
-        if (userRepository.findByIdInScope(targetUserId, scope).isEmpty()) {
+        // 整体替换先按目标用户行锁串行化（PG READ COMMITTED 下并发 delete+insert 会并集/重复）。
+        if (userRepository.findByIdInScopeForUpdate(targetUserId, scope).isEmpty()) {
             throw new BusinessException(201, "用户不存在");
         }
         //校验必须在删除既有分配之前：任何非法 id 都拒绝整个分配，不改动用户既有角色（#144）。
@@ -243,7 +244,8 @@ public class SysRoleServiceImpl implements SysRoleService {
     @Override
     @Transactional
     public void assignUsers(Long roleId, List<Long> userIds) {
-        if (roleId == null || getById(roleId) == null) {
+        // 整体替换先按角色行锁串行化（同菜单授予，避免并发替换丢失一侧成员）。
+        if (roleId == null || roleRepository.findByIdForUpdate(roleId) == null) {
             throw new BusinessException(201, "角色不存在");
         }
         // 校验必须在删除既有成员之前：任何非法 id 都拒绝整个分配，不改动角色成员（#144 同一纪律）。

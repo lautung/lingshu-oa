@@ -92,7 +92,8 @@ public class SysDeptServiceImpl implements SysDeptService {
     @Override
     @Transactional
     public void updateDept(SysDept dept, boolean leaderUserIdSpecified) {
-        SysDept existing = dept.getId() == null ? null : getById(dept.getId());
+        // 行锁读作为事务首条查询：并发移动同一部门时串行化，避免用旧路径覆盖另一笔已提交的子树重算。
+        SysDept existing = dept.getId() == null ? null : deptRepository.findByIdForUpdate(dept.getId());
         if (existing == null) {
             throw new BusinessException(201, "部门不存在");
         }

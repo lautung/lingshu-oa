@@ -76,9 +76,9 @@
         <where>
             and e.is_deleted = 0
             <if test="query != null and query.keyword != null and query.keyword != ''">
-                and (e.employee_no like CONCAT('%', #{query.keyword}, '%')
-                     or e.name like CONCAT('%', #{query.keyword}, '%')
-                     or e.phone like CONCAT('%', #{query.keyword}, '%'))
+                and (lower(e.employee_no) like lower(CONCAT('%', #{query.keyword}, '%'))
+                     or lower(e.name) like lower(CONCAT('%', #{query.keyword}, '%'))
+                     or lower(e.phone) like lower(CONCAT('%', #{query.keyword}, '%')))
             </if>
             <if test="query != null and query.deptId != null">
                 <choose>

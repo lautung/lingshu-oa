@@ -21,7 +21,7 @@
         from kb_doc d
         where d.space_id = #{spaceId}
           and d.is_deleted = 0
-          and lower(d.title) like lower(#{keywordPattern}) escape '!'
+          and LOWER(d.title) LIKE LOWER(#{keywordPattern}) ESCAPE '!'
         order by d.sort_no asc, d.id asc
     </select>
 

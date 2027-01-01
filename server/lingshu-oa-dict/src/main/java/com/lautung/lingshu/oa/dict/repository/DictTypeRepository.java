@@ -23,10 +23,10 @@ public class DictTypeRepository extends CrudRepository<DictTypeMapper, SysDictTy
             Page<SysDictType> page, String dictName, String dictType, Integer status) {
         LambdaQueryWrapper<SysDictType> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(dictName)) {
-            wrapper.like(SysDictType::getDictName, dictName);
+            wrapper.apply("LOWER(dict_name) LIKE LOWER(CONCAT('%', {0}, '%'))", dictName);
         }
         if (StringUtils.hasText(dictType)) {
-            wrapper.like(SysDictType::getDictType, dictType);
+            wrapper.apply("LOWER(dict_type) LIKE LOWER(CONCAT('%', {0}, '%'))", dictType);
         }
         if (status != null) {
             wrapper.eq(SysDictType::getStatus, status);

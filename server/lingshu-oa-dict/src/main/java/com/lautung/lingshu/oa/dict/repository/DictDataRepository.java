@@ -33,7 +33,7 @@ public class DictDataRepository extends CrudRepository<DictDataMapper, SysDictDa
         LambdaQueryWrapper<SysDictData> wrapper = new LambdaQueryWrapper<SysDictData>()
                 .eq(SysDictData::getDictType, dictType.trim());
         if (StringUtils.hasText(dictLabel)) {
-            wrapper.like(SysDictData::getDictLabel, dictLabel);
+            wrapper.apply("LOWER(dict_label) LIKE LOWER(CONCAT('%', {0}, '%'))", dictLabel);
         }
         if (status != null) {
             wrapper.eq(SysDictData::getStatus, status);

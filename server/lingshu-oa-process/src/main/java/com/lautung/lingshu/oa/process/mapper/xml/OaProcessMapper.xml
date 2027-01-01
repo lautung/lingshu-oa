@@ -36,8 +36,8 @@
         <where>
             and <include refid="approvalRowLiveness"/>
             <if test="vo.keyword != null and vo.keyword != ''">
-                and (lower(a.process_code) like CONCAT('%',lower(#{vo.keyword}),'%') or
-                    lower(a.title) like CONCAT('%',lower(#{vo.keyword}),'%'))
+                and (LOWER(a.process_code) LIKE LOWER(CONCAT('%', #{vo.keyword}, '%')) or
+                    LOWER(a.title) LIKE LOWER(CONCAT('%', #{vo.keyword}, '%')))
             </if>
             <if test="vo.userId != null">
                 and a.user_id = #{vo.userId}

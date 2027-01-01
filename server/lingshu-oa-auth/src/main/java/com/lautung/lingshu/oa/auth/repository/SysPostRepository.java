@@ -26,10 +26,10 @@ public class SysPostRepository extends CrudRepository<SysPostMapper, SysPost> {
     public IPage<SysPost> pageByQuery(Page<SysPost> page, SysPostQueryVo query) {
         LambdaQueryWrapper<SysPost> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(query.getPostCode())) {
-            wrapper.like(SysPost::getPostCode, query.getPostCode());
+            wrapper.apply("LOWER(post_code) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getPostCode());
         }
         if (StringUtils.hasText(query.getName())) {
-            wrapper.like(SysPost::getName, query.getName());
+            wrapper.apply("LOWER(name) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getName());
         }
         if (query.getStatus() != null) {
             wrapper.eq(SysPost::getStatus, query.getStatus());

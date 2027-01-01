@@ -24,7 +24,7 @@ public class SysRoleRepository extends CrudRepository<SysRoleMapper, SysRole> {
     public IPage<SysRole> pageByRoleName(Page<SysRole> page, String roleName) {
         LambdaQueryWrapper<SysRole> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasLength(roleName)) {
-            wrapper.like(SysRole::getRoleName, roleName);
+            wrapper.apply("LOWER(role_name) LIKE LOWER(CONCAT('%', {0}, '%'))", roleName);
         }
         return baseMapper.selectPage(page, wrapper);
     }

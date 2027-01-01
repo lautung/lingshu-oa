@@ -197,7 +197,7 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
             SysUserQueryVo query, List<Long> deptSubtreeIds, DataScope scope, boolean ordered) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(query.getKeyword())) {
-            wrapper.like(SysUser::getUsername, query.getKeyword());
+            wrapper.apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getKeyword());
         }
         // main 既有的时间范围过滤不在客户端使用，但属于公开 API 面，保留语义（#260 回归修复）；
         // 绑定 JDBC Timestamp 以兼容 PostgreSQL（#639/#647）。
@@ -232,9 +232,10 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         if (StringUtils.hasText(keyword)) {
             String trimmed = keyword.trim();
             // 角色成员自己的关键字口径：用户名 / 姓名 / 手机号任一命中；用户页只 like username，不复用该口径。
-            wrapper.and(nested -> nested.like(SysUser::getUsername, trimmed)
-                    .or().like(SysUser::getName, trimmed)
-                    .or().like(SysUser::getPhone, trimmed));
+            wrapper.and(nested -> nested
+                    .apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed)
+                    .or().apply("LOWER(name) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed)
+                    .or().apply("LOWER(phone) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed));
         }
         // 角色是全局配置：成员列表不套数据范围（ADR 0056 的例外由本端点自己声明）。
         if (Boolean.TRUE.equals(assigned)) {

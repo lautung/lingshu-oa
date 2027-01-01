@@ -30,10 +30,10 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
                 wrapper.eq(SysOperLog::getOperId, query.getOperId());
             }
             if (StringUtils.hasText(query.getOperName())) {
-                wrapper.like(SysOperLog::getOperName, query.getOperName());
+                wrapper.apply("LOWER(oper_name) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getOperName());
             }
             if (StringUtils.hasText(query.getTitle())) {
-                wrapper.like(SysOperLog::getTitle, query.getTitle());
+                wrapper.apply("LOWER(title) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getTitle());
             }
             if (query.getBusinessType() != null) {
                 wrapper.eq(SysOperLog::getBusinessType, query.getBusinessType());

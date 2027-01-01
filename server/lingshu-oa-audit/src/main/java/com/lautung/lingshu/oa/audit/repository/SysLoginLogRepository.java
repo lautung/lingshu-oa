@@ -26,10 +26,10 @@ public class SysLoginLogRepository extends CrudRepository<SysLoginLogMapper, Sys
         LambdaQueryWrapper<SysLoginLog> wrapper = new LambdaQueryWrapper<>();
         if (query != null) {
             if (StringUtils.hasText(query.getUsername())) {
-                wrapper.like(SysLoginLog::getUsername, query.getUsername());
+                wrapper.apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getUsername());
             }
             if (StringUtils.hasText(query.getIp())) {
-                wrapper.like(SysLoginLog::getIp, query.getIp());
+                wrapper.apply("LOWER(ip) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getIp());
             }
             if (query.getStatus() != null) {
                 wrapper.eq(SysLoginLog::getStatus, query.getStatus());

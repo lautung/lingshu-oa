@@ -62,9 +62,9 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
             Page<Notice> page, String title, Integer type, Integer status) {
         LambdaQueryWrapper<Notice> query = withListColumns(new LambdaQueryWrapper<>());
         if (StringUtils.hasText(title)) {
-            // MySQL 默认排序规则大小写不敏感，PostgreSQL 的 LIKE 大小写敏感；
+            // 既有 MySQL 排序规则大小写不敏感、PostgreSQL 的 LIKE 大小写敏感；
             // 两侧 LOWER 保持既有筛选语义（H2 同样适用），参数仍由 {0} 绑定。
-            query.apply("LOWER(title) LIKE LOWER({0})", "%" + title.trim() + "%");
+            query.apply("LOWER(title) LIKE LOWER(CONCAT('%', {0}, '%'))", title.trim());
         }
         if (type != null) {
             query.eq(Notice::getType, type);

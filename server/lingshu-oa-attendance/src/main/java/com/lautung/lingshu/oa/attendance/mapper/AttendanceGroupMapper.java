@@ -21,7 +21,7 @@ public interface AttendanceGroupMapper extends BaseMapper<AttendanceGroup> {
             + "LEFT JOIN attendance_shift s ON s.id = g.shift_id AND s.is_deleted = 0 "
             + "LEFT JOIN attendance_group_member m ON m.group_id = g.id "
             + "WHERE g.is_deleted = 0 "
-            + "<if test='name != null and name != \"\"'> AND g.name LIKE CONCAT('%', #{name}, '%')</if> "
+            + "<if test='name != null and name != \"\"'> AND lower(g.name) LIKE lower(CONCAT('%', #{name}, '%'))</if> "
             + "GROUP BY g.id, g.name, g.shift_id, s.name, g.workdays, g.remark, g.create_time "
             + "ORDER BY g.id DESC"
             + "</script>")

@@ -96,7 +96,9 @@
             </if>
             <include refid="scopeFilter"/>
         </where>
-        order by c.submit_time desc, c.id desc
+        <!-- submit_time 为空的已提交行（历史/补录）在 MySQL 降序排最后、PG 默认排最前；
+             CASE 显式归后保持三库口径一致（#639 T04）。 -->
+        order by case when c.submit_time is null then 1 else 0 end, c.submit_time desc, c.id desc
     </select>
 
     <!--

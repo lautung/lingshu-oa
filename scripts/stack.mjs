@@ -329,7 +329,11 @@ function stackReady(ctx, scope) {
   const serverOk = healthy('lingshu-oa-server') && healthy('client')
   if (scope === 'services') return serverOk
   return (
-    serverOk && healthy('postgres') && healthy('redis') && healthy('minio') && exitedOk('minio-init')
+    serverOk &&
+    healthy('postgres') &&
+    healthy('redis') &&
+    healthy('minio') &&
+    exitedOk('minio-init')
   )
 }
 

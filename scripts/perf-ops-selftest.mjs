@@ -325,7 +325,8 @@ const invalidSnapshotCases = [
   },
   {
     label: 'dump 不是 gzip',
-    mutate: (sandbox) => writeFile(join(sandbox.root, 'perf/snapshot/postgres.sql.gz'), 'not gzip\n'),
+    mutate: (sandbox) =>
+      writeFile(join(sandbox.root, 'perf/snapshot/postgres.sql.gz'), 'not gzip\n'),
   },
   {
     label: 'dump 缺少完成标记（截断）',

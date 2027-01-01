@@ -1,14 +1,15 @@
 # Compose 演示环境
 
 2026-10-28 在本机（macOS arm64、Docker Desktop 29.6.2、Compose 5.3.1、10 vCPU / 8 GB）实测通过，
-下文的时间与版本均来自这次运行。测试基线的判定命令是 `./scripts/compose-baseline-check.sh`。
+下文的时间与版本均来自这次运行（#646 起编排数据库已切换为 PostgreSQL + pgvector）。
+测试基线的判定命令是 `./scripts/compose-baseline-check.sh`。
 
 ## 环境要求
 
 - Docker Desktop（或等价 Docker 引擎）与 Compose v2。
-- 可用内存 8 GB 以上：`mysql`、`redis`、`minio`、`lingshu-oa-server`、`client` 五个容器同时运行。
-- 端口 `3306`、`6379`、`9000`、`9001`、`8800`、`9530` 空闲。这些端口与本地开发路径
-  （`npm run dev` 的 9530、`java -jar` 的 8800、系统 MySQL 3306、系统 Redis 6379）**冲突**，
+- 可用内存 8 GB 以上：`postgres`、`redis`、`minio`、`lingshu-oa-server`、`client` 五个容器同时运行。
+- 端口 `5432`、`6379`、`9000`、`9001`、`8800`、`9530` 空闲。这些端口与本地开发路径
+  （`npm run dev` 的 9530、`java -jar` 的 8800、系统 PostgreSQL 5432、系统 Redis 6379）**冲突**，
   跑 Compose 前先停掉本地开发进程与系统服务。
 - 网络受限（镜像站/代理）时通过下面两个环境变量指定镜像源，留空则用官方源：
 
@@ -27,8 +28,9 @@
 docker compose up -d --build --wait
 ```
 
-Compose 会启动 MySQL、Redis、MinIO、Spring Boot 服务和前端。Flyway 创建业务表、抄送表和演示账号；
-Flowable 首次启动时创建 `ACT_*` / `FLW_*` 引擎表。浏览器打开 `http://localhost:9530`。
+Compose 会启动 PostgreSQL（pgvector）、Redis、MinIO、Spring Boot 服务和前端。Flyway 创建业务表、
+扩展、抄送表和演示账号（PG V1 基线 + `db/demo-migration`）；Flowable 首次启动时创建 `ACT_*` / `FLW_*`
+引擎表。浏览器打开 `http://localhost:9530`。
 
 `--wait` 会在所有服务就绪后才返回；不加 `-d` 则是前台模式，日志直接打到终端。
 
@@ -36,7 +38,7 @@ Flowable 首次启动时创建 `ACT_*` / `FLW_*` 引擎表。浏览器打开 `ht
 
 | 服务 | 镜像 | 实测版本 |
 |---|---|---|
-| mysql | `mysql:8.4` | MySQL 8.4.13 |
+| postgres | `pgvector/pgvector:0.8.1-pg16` | PostgreSQL 16 + pgvector 0.8.1（含 pg_trgm、pg_stat_statements） |
 | redis | `redis:7.4-alpine` | Redis 7.4.12 |
 | minio | `bitnamilegacy/minio:2025.7.23-debian-12-r5` | MinIO DEVELOPMENT.2025-07-23T15-54-02Z |
 | minio-init | `bitnamilegacy/minio-client:2025.7.21-debian-12-r3` | mc 2025-07-21 |
@@ -45,7 +47,7 @@ Flowable 首次启动时创建 `ACT_*` / `FLW_*` 引擎表。浏览器打开 `ht
 
 MinIO 的官方镜像 `minio/minio`、`minio/mc` 已从 Docker Hub 与 quay.io 撤下（Docker Hub 返回
 `object not found`，quay 匿名拉取返回 401），所以这里使用 Bitnami 存档的同一条上游二进制线。
-上表的 mysql/redis/minio 镜像在 `compose.yaml` 中固定为 `tag@sha256` digest（不通过环境变量覆盖）；换版本时同时更新 tag、digest、`compose.prod.yaml` 与本节表格。
+上表的 postgres/redis/minio 镜像在 `compose.yaml` 中固定为 `tag@sha256` digest（不通过环境变量覆盖）；换版本时同时更新 tag、digest、`compose.prod.yaml`、Testcontainers 的 `PostgresTestDatabase` 与本节表格。
 
 ### 端口
 
@@ -53,6 +55,7 @@ MinIO 的官方镜像 `minio/minio`、`minio/mc` 已从 Docker Hub 与 quay.io �
 |---|---|
 | 前端 | `http://localhost:9530` |
 | 后端 API | `http://localhost:8800` |
+| PostgreSQL | `localhost:5432`（`POSTGRES_PORT` 可覆盖；账号 `lingshu`/`lingshu`，库 `lingshu_oa`） |
 | 后端健康检查 | `http://localhost:8800/actuator/health`（聚合）、`/actuator/health/readiness`（就绪探针） |
 | MinIO Console | `http://localhost:9001` |
 | MinIO S3 | `http://localhost:9000` |
@@ -133,7 +136,7 @@ node scripts/compose-demo-smoke.mjs     # 登录页、Bob 待处理/已处理、
 ```
 
 `compose-baseline-check.sh` 全部通过时输出 `结果：26 通过，0 失败`；冒烟脚本成功时输出
-`Compose demo OK: Bob pending=1, ended=1, Carol copied=2, attachments=1`。
+`Compose demo OK: Bob pending=2, ended=1, Carol copied=2, attachments=1`。
 
 ### 兼容性矩阵
 
@@ -181,7 +184,10 @@ API 与客户端同源：浏览器只访问 9530，`/dev-api` 由客户端 nginx
 
 ## 重置
 
-下面的命令删除当前 Compose 项目的所有持久数据，再由 Flyway、Flowable 和演示初始化器重建。
+下面的命令删除当前 Compose 项目的所有持久数据（`postgres-data` / `redis-data` / `minio-data` /
+`process-definitions`），再由 Flyway、Flowable 和演示初始化器重建。**旧版本 MySQL 的
+`<项目名>_mysql-data` 卷不在新编排声明内，不会被 `down --volumes` 删除**——保留旧数据/备份与
+旧版回滚材料见 `server/sql/archive-mysql/README.md`。
 重置后演示审批由启动流程自动重新发布，无需额外操作。
 
 ```bash
@@ -222,9 +228,11 @@ docker compose up -d --build --wait
 
 ## 数据与地址
 
-- `mysql-data` 保存业务与 Flowable 表；`redis-data` 保存本地缓存；`minio-data` 保存附件
+- `postgres-data` 保存业务与 Flowable 表及扩展数据（挂载点 `/var/lib/postgresql/data`）；
+  `redis-data` 保存本地缓存；`minio-data` 保存附件
   （挂载点 `/bitnami/minio/data`，MinIO 以 `1001:0` 运行）；
   `process-definitions` 保存模板流程 zip（发布时写入，容器内用户 `app` 需要可写）。
+  旧 MySQL 数据卷 `<项目名>_mysql-data` 保留在宿主机，不由此编排管理。
 - 后端容器通过 `http://minio:9000` 访问对象存储。浏览器使用 `http://localhost:9000` 访问预签名 URL。
   MinIO 不实现 `PutBucketCors`（`mc cors set` 返回 `NotImplemented`），跨域由 `minio` 服务的
   `MINIO_API_CORS_ALLOW_ORIGIN=http://localhost:9530` 放行；实测 `OPTIONS` 预检返回 204 且带

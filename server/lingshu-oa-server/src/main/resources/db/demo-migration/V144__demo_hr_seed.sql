@@ -15,7 +15,7 @@
 --      「发起人所在部门」解析，因此把 admin 放进演示部门后，alice 的调岗/离职单由
 --      部门负责人 bob 审批（ADR 0069 的解析语义，审批人规则不按员工部门解析）。
 --
--- 全部插入由 NOT EXISTS 守住，脚本重放不新增行；日期用 CURRENT_DATE ± INTERVAL（MySQL
+-- 全部插入由 NOT EXISTS 守住，脚本重放不新增行；日期用 CURRENT_DATE ± INTERVAL（PostgreSQL
 -- 与 H2 同形）；工号固定 EMP0001–EMP0004，服务端的递增生成从最大工号（含软删行）续号，
 -- 不会与演示档案撞唯一索引。
 

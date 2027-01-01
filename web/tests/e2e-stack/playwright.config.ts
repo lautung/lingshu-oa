@@ -3,7 +3,7 @@ import { defineConfig } from '@playwright/test'
 import { stackOrigin } from './helpers/origin'
 
 /**
- * 真实栈功能套件（#121 §2）：指向 Compose 前端，真实 lingshu-oa-server / MySQL / Redis / MinIO。
+ * 真实栈功能套件（#121 §2）：指向 Compose 前端，真实 lingshu-oa-server / PostgreSQL / Redis / MinIO。
  * 不启动 webServer——先按 docs/development/compose-demo.md 把栈跑起来再执行。
  *
  *     npm run test:e2e:stack

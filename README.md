@@ -38,7 +38,7 @@
 flowchart LR
   Browser["Web 客户端\nVue 3 / TypeScript"]
   API["lingshu-oa-server\nSpring Boot 4.1"]
-  DB[("MySQL 8\n业务表由 Flyway 管理")]
+  DB[("PostgreSQL 16 + pgvector\n业务表由 Flyway 管理")]
   Engine[("Flowable 8\nACT_* / FLW_*")]
   Redis[("Redis\n权限缓存")]
   OSS[("S3 兼容对象存储\n本地 MinIO")]
@@ -59,7 +59,7 @@ flowchart LR
 
 | 模块 | 职责 |
 | ---- | ---- |
-| `lingshu-oa-server` | 启动与装配：控制器、配置、Flyway 迁移、流程资源 |
+| `lingshu-oa-server` | 启动与装配：控制器、配置、Flyway PostgreSQL 迁移基线、流程资源 |
 | `lingshu-oa-common` | 无业务依赖的共享工具与结果类型 |
 | `lingshu-oa-model` | 实体、值对象与 DTO |
 | `lingshu-oa-framework` | Web 基础设施：全局异常、`Result`、MyBatis、可观测性接入 |
@@ -101,7 +101,7 @@ docker compose down --volumes --remove-orphans
 docker compose up --build
 ```
 
-完整的服务与端口、数据库初始化、Compose 卷名注意事项见[本地启动](docs/development/local-dev.md)与[Compose 演示说明](docs/development/compose-demo.md)。
+编排数据库为 PostgreSQL 16 + pgvector（`compose.yaml` 的 `postgres` 服务，`postgres-data` 卷）；`down --volumes` 只清理当前项目的 PostgreSQL/Redis/MinIO/流程卷，不会删除宿主机上保留的旧版 MySQL `mysql-data` 卷。旧 MySQL 迁移/回滚材料见 [server/sql/archive-mysql/README.md](server/sql/archive-mysql/README.md)。完整的服务与端口、数据库初始化、Compose 卷名注意事项见[本地启动](docs/development/local-dev.md)与[Compose 演示说明](docs/development/compose-demo.md)。
 
 ## 生产部署
 
@@ -142,7 +142,7 @@ mvn -f server/pom.xml test
 
 ## 本地开发
 
-后端需要 JDK 21：
+后端需要 JDK 21 与本机 PostgreSQL（默认 `jdbc:postgresql://localhost:5432/lingshu_oa`，账号/口令 `lingshu`/`lingshu`；容器内 `shared_preload_libraries=pg_stat_statements` 与 `timezone=Asia/Shanghai`，初始化见[本地启动](docs/development/local-dev.md)）：
 
 ```bash
 cd server/lingshu-oa-server

@@ -244,7 +244,7 @@ for (const target of ['db-verify', 'db-integration']) {
 // 真栈 Regression/Security 复用 compose.yaml，切换后应自动使用 PostgreSQL，旧 mysql 服务不得回流。
 const demoCompose = read('compose.yaml')
 expect(demoCompose.includes('  postgres:'), 'compose.yaml 应声明 postgres 服务（真栈 CI 使用）')
-expect(!/^  mysql:/m.test(demoCompose), 'compose.yaml 不应再声明 mysql 服务')
+expect(!/^ {2}mysql:/m.test(demoCompose), 'compose.yaml 不应再声明 mysql 服务')
 expect(
   workflows.regression.includes('COMPOSE_PROJECT_NAME: regression') &&
     workflows.security.includes('COMPOSE_PROJECT_NAME: security'),

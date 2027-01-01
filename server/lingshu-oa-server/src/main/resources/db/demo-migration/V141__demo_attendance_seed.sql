@@ -5,7 +5,7 @@
 -- with version 102」拒绝启动）；V141 是考勤表（V139/V140）之后的下一可用版本。
 --
 -- 全部插入由 NOT EXISTS 守住，脚本重放不新增行。日期用
--- CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-MM-DD') AS DATE) 取「当年」，MySQL 与 H2 同形。
+-- CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-MM-DD') AS DATE) 取「当年」（PostgreSQL canonical 写法）。
 
 -- ----------------------------
 -- 演示部门：现有演示账号都没有部门，部门负责人审批需要「alice 提交 → bob 审批」闭环。

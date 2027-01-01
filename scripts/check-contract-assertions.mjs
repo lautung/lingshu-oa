@@ -272,7 +272,8 @@ for (const path of walk(
 const PG_IDIOM_CHECKS = [
   {
     pattern: /`/g,
-    message: 'MyBatis XML 禁止使用反引号标识符：H2/MySQL 接受但 PostgreSQL 语法报错，请改用标准标识符',
+    message:
+      'MyBatis XML 禁止使用反引号标识符：H2/MySQL 接受但 PostgreSQL 语法报错，请改用标准标识符',
   },
   {
     pattern: /\bIFNULL\s*\(/gi,
@@ -282,7 +283,7 @@ const PG_IDIOM_CHECKS = [
   {
     pattern: /\bESCAPE\s*'\\\\'/gi,
     message:
-      'MyBatis XML 禁止使用 ESCAPE 双反斜杠转义串：PostgreSQL 下转义串必须是单字符，请改用 ESCAPE \'!\' 等单字符转义符',
+      "MyBatis XML 禁止使用 ESCAPE 双反斜杠转义串：PostgreSQL 下转义串必须是单字符，请改用 ESCAPE '!' 等单字符转义符",
   },
 ]
 for (const path of walk(serverJava, (p) => p.endsWith('.xml') && p.includes('/mapper/xml/'))) {

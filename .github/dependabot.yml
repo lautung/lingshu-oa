@@ -71,7 +71,7 @@ updates:
         applies-to: "version-updates"
         patterns: ["*"]
 
-  # 容器镜像：根 compose.yaml 引用的基础镜像（mysql、redis、minio 等）
+  # 容器镜像：根 compose.yaml 引用的基础镜像（postgres、redis、minio 等）
   - package-ecosystem: "docker"
     directory: "/"
     schedule:

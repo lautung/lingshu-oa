@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.db;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.PostgresTestDatabase;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.ProcessEngine;
@@ -84,8 +85,9 @@ class PostgresProcessEngineDbIntegration {
 
     @Test
     void springStartsWithFlowableOnEmptyPostgresAndCoexistsWithFlywayBaseline() {
-        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '1' AND success = TRUE"),
-                "PG V1 基线应由 Flyway 应用");
+        assertEquals(2, count("SELECT COUNT(*) FROM flyway_schema_history "
+                        + "WHERE version IN ('1', '2') AND success = TRUE"),
+                "PG V1 基线与 V2 唯一约束应由 Flyway 应用");
         assertEquals(0, count("SELECT COUNT(*) FROM flyway_schema_history "
                         + "WHERE lower(script) LIKE '%act_%' OR lower(script) LIKE '%flw_%'"),
                 "Flowable 引擎表不应由 Flyway 管理");
@@ -116,7 +118,7 @@ class PostgresProcessEngineDbIntegration {
         Flyway flyway = PostgresTestDatabase.flyway(
                 database, PostgresDbIntegrationSupport.MIGRATION_LOCATION);
         flyway.migrate();
-        assertEquals(1, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
+        assertEquals(2, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
         assertTrue(engineTables(database, "act_").isEmpty(), "引擎建表前不应有 ACT_* 表");
 
         String instanceId;
@@ -128,7 +130,7 @@ class PostgresProcessEngineDbIntegration {
             assertFalse(engineTables(database, "act_").isEmpty(), "引擎首启应在既有业务表旁自动建 ACT_* 表");
             assertNotNull(queryString(database,
                     "SELECT value_ FROM ACT_GE_PROPERTY WHERE name_ = 'schema.version'"));
-            assertTrue(queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history") == 1,
+            assertTrue(queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history") == 2,
                     "引擎建表不得写入 Flyway history");
 
             first.getRepositoryService().createDeployment()
@@ -181,10 +183,10 @@ class PostgresProcessEngineDbIntegration {
         }
 
         // 升级路径：重复初始化幂等、Flyway 校验/重跑不受引擎表影响、历史数据仍在。
-        assertEquals(1, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
+        assertEquals(2, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
         flyway.validate();
         flyway.migrate();
-        assertEquals(1, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"),
+        assertEquals(2, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"),
                 "Flyway 重跑与引擎表互不干扰");
 
         ProcessEngine third = standaloneEngine(database);
@@ -200,7 +202,7 @@ class PostgresProcessEngineDbIntegration {
         } finally {
             third.close();
         }
-        assertEquals(1, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
+        assertEquals(2, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
     }
 
     @Test
@@ -315,8 +317,7 @@ class PostgresProcessEngineDbIntegration {
     }
 
     private long count(String sql) {
-        Long value = jdbcTemplate.queryForObject(sql, Long.class);
-        return value == null ? 0L : value;
+        return PostgresTestFixtures.countLong(jdbcTemplate, sql);
     }
 
     private static List<String> engineTables(String database, String prefix) throws SQLException {

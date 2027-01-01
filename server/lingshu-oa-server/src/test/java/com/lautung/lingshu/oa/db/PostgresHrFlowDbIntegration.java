@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.PostgresConcurrencySupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RuntimeService;
@@ -1109,7 +1110,6 @@ class PostgresHrFlowDbIntegration {
     }
 
     private int count(String sql) {
-        Integer result = jdbcTemplate.queryForObject(sql, Integer.class);
-        return result == null ? 0 : result;
+        return PostgresTestFixtures.count(jdbcTemplate, sql);
     }
 }

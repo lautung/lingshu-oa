@@ -40,8 +40,8 @@ Compose 会启动 PostgreSQL（pgvector）、Redis、MinIO、Spring Boot 服务�
 |---|---|---|
 | postgres | `pgvector/pgvector:0.8.1-pg16` | PostgreSQL 16 + pgvector 0.8.1（含 pg_trgm、pg_stat_statements） |
 | redis | `redis:7.4-alpine` | Redis 7.4.12 |
-| minio | `bitnamilegacy/minio:2025.7.23-debian-12-r5` | MinIO DEVELOPMENT.2025-07-23T15-54-02Z |
-| minio-init | `bitnamilegacy/minio-client:2025.7.21-debian-12-r3` | mc 2025-07-21 |
+| minio | `bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20` | MinIO DEVELOPMENT.2025-07-23T15-54-02Z |
+| minio-init | `bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158` | mc 2025-07-21 |
 | lingshu-oa-server | 本地构建（`server/lingshu-oa-server/Dockerfile`） | JDK 21 / Spring Boot 4.2.1 / Flowable 8.0.0 |
 | client（源码在 `web/`） | 本地构建（`web/Dockerfile`） | 构建镜像 node 22.24，运行镜像 nginxinc/nginx-unprivileged:1.31-alpine（非 root，容器内 8080） |
 
@@ -220,7 +220,7 @@ Maven / npm 依赖的全量下载；使用上面的镜像源时，首次构建�
 ```bash
 docker compose down
 docker run --rm --user 0:0 -v lingshu-oa_minio-data:/bitnami/minio/data --entrypoint chown \
-  bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
+  bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20 -R 1001:0 /bitnami/minio/data
 docker compose up -d --build --wait
 ```
 

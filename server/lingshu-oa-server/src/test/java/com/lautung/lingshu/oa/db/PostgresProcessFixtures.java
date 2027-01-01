@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.db;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RuntimeService;
 import org.springframework.http.MediaType;
@@ -44,13 +45,7 @@ final class PostgresProcessFixtures {
     }
 
     static String login(MockMvc mockMvc, String username, String password) throws Exception {
-        MvcResult result = mockMvc.perform(post("/admin/system/index/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
-                .andReturn();
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.data.token");
+        return PostgresTestFixtures.login(mockMvc, username, password);
     }
 
     static long ensureUser(MockMvc mockMvc, JdbcTemplate jdbcTemplate, String adminToken,

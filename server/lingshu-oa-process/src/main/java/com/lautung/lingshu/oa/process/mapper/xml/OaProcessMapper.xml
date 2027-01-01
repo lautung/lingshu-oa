@@ -30,17 +30,14 @@
 
     <select id="selectProcessPage" resultType="com.lautung.lingshu.oa.vo.process.ProcessVo">
         select
-        <if test="vo.userId != null">
-            /*+ INDEX(a idx_oa_process_user_create_time) */
-        </if>
         <include refid="approvalRowColumns"/>
         from oa_process a
             <include refid="approvalRowJoins"/>
         <where>
             and <include refid="approvalRowLiveness"/>
             <if test="vo.keyword != null and vo.keyword != ''">
-                and (lower(a.process_code) like CONCAT('%',lower(#{vo.keyword}),'%') or
-                    lower(a.title) like CONCAT('%',lower(#{vo.keyword}),'%'))
+                and (LOWER(a.process_code) LIKE LOWER(CONCAT('%', #{vo.keyword}, '%')) or
+                    LOWER(a.title) LIKE LOWER(CONCAT('%', #{vo.keyword}, '%')))
             </if>
             <if test="vo.userId != null">
                 and a.user_id = #{vo.userId}
@@ -80,11 +77,8 @@
             </if>
         </where>
         <!-- 已发起与配置实例查询共用这条读：显式最新在前（#179），同刻由审批 id 决胜；
-             已发起侧排序由 idx_oa_process_user_create_time 反向扫描支撑（V108，#185）。
-             hint 只在 user_id 等值时注入：MySQL 8.4 优化器在 join 上下文里按 ref 成本选中
-             幂等键索引（两者仅差 0.45），不认反向扫描的排序收益，单表形状则无此问题
-             （EXPLAIN ANALYZE 实测 0.08ms vs 全量排序 19ms）；无 user_id 的配置实例查询
-             用不上该索引，hint 自然被忽略，计划不变。
+             已发起侧排序由 idx_oa_process_user_create_time 反向扫描支撑（V108，#185；
+             切换 PostgreSQL 后仅保留索引，移除 MySQL 专用的 optimizer hint）。
              存活过滤是残余谓词（#198）：索引刻意不含 is_deleted——把等值列插进去会破坏排序匹配；
              已删行数为 0 时反向扫描 + 残余过滤 + LIMIT 提前终止与加过滤前同形，故不另做 EXPLAIN 取证。 -->
         order by a.create_time desc, a.id desc

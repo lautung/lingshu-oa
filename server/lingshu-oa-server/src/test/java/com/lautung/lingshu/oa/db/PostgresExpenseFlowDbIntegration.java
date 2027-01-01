@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.PostgresConcurrencySupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RuntimeService;
@@ -1178,18 +1179,15 @@ class PostgresExpenseFlowDbIntegration {
     }
 
     private int count(String sql) {
-        Integer result = jdbcTemplate.queryForObject(sql, Integer.class);
-        return result == null ? 0 : result;
+        return PostgresTestFixtures.count(jdbcTemplate, sql);
     }
 
     private static long longValue(MvcResult result, String path) throws Exception {
-        return ((Number) JsonPath.read(result.getResponse().getContentAsString(), path)).longValue();
+        return PostgresTestFixtures.longValue(result, path);
     }
 
     private static void assertDecimal(String expected, Object actual) {
-        assertNotNull(actual, "金额不应为空");
-        assertEquals(0, new BigDecimal(expected).compareTo(new BigDecimal(String.valueOf(actual))),
-                "expected " + expected + " but was " + actual);
+        PostgresTestFixtures.assertDecimal(expected, actual);
     }
 
     private static void assertFalseContains(Set<Integer> ids, long unexpected) {

@@ -168,6 +168,28 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope).last("FOR UPDATE")));
     }
 
+    /**
+     * 角色成员整体替换的首条锁定读：按 id 升序锁受影响用户（请求用户 ∪ 角色当前活跃成员）。
+     * 调用方随后按同一全局锁序锁 sys_role 再写关系行（#639 review）。
+     */
+    public List<Long> lockAffectedUserIdsForRoleReplacement(Long roleId, Collection<Long> requestedUserIds) {
+        if (roleId == null) {
+            return List.of();
+        }
+        return baseMapper.lockAffectedUserIdsForRoleReplacement(roleId,
+                requestedUserIds == null ? List.of() : requestedUserIds);
+    }
+
+    /**
+     * 删除角色的首条锁定读：按 id 升序锁受影响用户（这些角色当前的活跃成员）。
+     */
+    public List<Long> lockMemberUserIdsForRoles(Collection<Long> roleIds) {
+        if (roleIds == null || roleIds.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.lockMemberUserIdsForRoles(roleIds);
+    }
+
     LambdaQueryWrapper<SysUser> buildScopedIdQuery(Long id, DataScope scope) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getId, id);
@@ -197,7 +219,7 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
             SysUserQueryVo query, List<Long> deptSubtreeIds, DataScope scope, boolean ordered) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(query.getKeyword())) {
-            wrapper.like(SysUser::getUsername, query.getKeyword());
+            wrapper.apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getKeyword());
         }
         // main 既有的时间范围过滤不在客户端使用，但属于公开 API 面，保留语义（#260 回归修复）；
         // 绑定 JDBC Timestamp 以兼容 PostgreSQL（#639/#647）。
@@ -232,9 +254,10 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         if (StringUtils.hasText(keyword)) {
             String trimmed = keyword.trim();
             // 角色成员自己的关键字口径：用户名 / 姓名 / 手机号任一命中；用户页只 like username，不复用该口径。
-            wrapper.and(nested -> nested.like(SysUser::getUsername, trimmed)
-                    .or().like(SysUser::getName, trimmed)
-                    .or().like(SysUser::getPhone, trimmed));
+            wrapper.and(nested -> nested
+                    .apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed)
+                    .or().apply("LOWER(name) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed)
+                    .or().apply("LOWER(phone) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed));
         }
         // 角色是全局配置：成员列表不套数据范围（ADR 0056 的例外由本端点自己声明）。
         if (Boolean.TRUE.equals(assigned)) {

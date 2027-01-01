@@ -73,8 +73,8 @@
             and c.is_deleted = 0
             and e.is_deleted = 0
             <if test="query != null and query.keyword != null and query.keyword != ''">
-                and (lower(e.employee_no) like lower(CONCAT('%', #{query.keyword}, '%'))
-                     or lower(e.name) like lower(CONCAT('%', #{query.keyword}, '%')))
+                and (LOWER(e.employee_no) LIKE LOWER(CONCAT('%', #{query.keyword}, '%'))
+                     or LOWER(e.name) LIKE LOWER(CONCAT('%', #{query.keyword}, '%')))
             </if>
             <if test="query != null and query.changeType != null">
                 <choose>

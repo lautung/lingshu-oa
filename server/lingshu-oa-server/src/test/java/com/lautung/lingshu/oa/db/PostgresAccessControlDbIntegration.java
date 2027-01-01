@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.db;
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -49,18 +50,7 @@ class PostgresAccessControlDbIntegration {
 
     @AfterEach
     void cleanFixtures() {
-        jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id IN "
-                + "(SELECT id FROM sys_role WHERE role_code LIKE 'pgac_%')");
-        jdbcTemplate.update("DELETE FROM sys_user_role WHERE user_id IN "
-                + "(SELECT id FROM sys_user WHERE username LIKE 'pgac_%') "
-                + "OR role_id IN (SELECT id FROM sys_role WHERE role_code LIKE 'pgac_%')");
-        jdbcTemplate.update("DELETE FROM sys_role_dept WHERE role_id IN "
-                + "(SELECT id FROM sys_role WHERE role_code LIKE 'pgac_%')");
-        jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE 'pgac_%'");
-        jdbcTemplate.update("DELETE FROM sys_role WHERE role_code LIKE 'pgac_%'");
-        jdbcTemplate.update("DELETE FROM sys_dept WHERE name LIKE 'PGAC%'");
-        jdbcTemplate.update("DELETE FROM sys_oper_log WHERE oper_name LIKE 'pgac_%'");
-        jdbcTemplate.update("DELETE FROM sys_login_log WHERE username LIKE 'pgac_%'");
+        PostgresTestFixtures.cleanIdentityFixtures(jdbcTemplate, "pgac_%", "pgac_%", "PGAC%");
     }
 
     @Test
@@ -446,7 +436,7 @@ class PostgresAccessControlDbIntegration {
     }
 
     private String login(String username, String password) throws Exception {
-        return JsonPath.read(loginBody(username, password), "$.data.token");
+        return PostgresTestFixtures.login(mockMvc, username, password);
     }
 
     private long deptId(String name) {
@@ -475,6 +465,6 @@ class PostgresAccessControlDbIntegration {
     }
 
     private int count(String sql) {
-        return jdbcTemplate.queryForObject(sql, Integer.class);
+        return PostgresTestFixtures.count(jdbcTemplate, sql);
     }
 }

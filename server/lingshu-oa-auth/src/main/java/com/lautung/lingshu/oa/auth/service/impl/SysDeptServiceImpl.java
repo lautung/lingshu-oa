@@ -118,7 +118,8 @@ public class SysDeptServiceImpl implements SysDeptService {
     @Override
     @Transactional
     public void removeDept(Long id) {
-        SysDept dept = id == null ? null : getById(id);
+        // 行锁读作为事务首条查询（#639 review）：与 updateDept 同一锁序，并发删除/移动按部门串行化。
+        SysDept dept = id == null ? null : deptRepository.findByIdForUpdate(id);
         if (dept == null) {
             throw new BusinessException(201, "部门不存在");
         }

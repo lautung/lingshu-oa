@@ -9,6 +9,8 @@ import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.PostgresConcurrencySupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures.Outcome;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RuntimeService;
 import org.flowable.engine.history.HistoricProcessInstance;
@@ -624,15 +626,7 @@ class PostgresApprovalConcurrencyDbIntegration {
     }
 
     private Outcome readOutcome(MvcResult result) {
-        try {
-            String body = result.getResponse().getContentAsString();
-            Integer code = JsonPath.read(body, "$.code");
-            String message = body.contains("\"message\"") ? JsonPath.read(body, "$.message") : null;
-            return new Outcome(result.getResponse().getStatus(), code, message);
-        } catch (Exception e) {
-            throw new IllegalStateException(
-                    "无法解析响应: HTTP " + result.getResponse().getStatus(), e);
-        }
+        return PostgresTestFixtures.readOutcome(result);
     }
 
     private static String approvePayload(long processId, String taskId, int status) {
@@ -687,15 +681,10 @@ class PostgresApprovalConcurrencyDbIntegration {
     }
 
     private long count(String sql) {
-        Long value = jdbcTemplate.queryForObject(sql, Long.class);
-        return value == null ? 0L : value;
+        return PostgresTestFixtures.countLong(jdbcTemplate, sql);
     }
 
     private static void assertNoErrors(List<Throwable> errors) {
-        List<Throwable> failures = errors.stream().filter(java.util.Objects::nonNull).toList();
-        assertTrue(failures.isEmpty(), "并发动作出现异常: " + failures);
-    }
-
-    private record Outcome(int httpStatus, int code, String message) {
+        PostgresTestFixtures.assertNoErrors(errors);
     }
 }

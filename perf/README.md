@@ -42,7 +42,7 @@
   或临时 `ALTER SYSTEM SET log_statement = 'all'; SELECT pg_reload_conf();` 后从慢日志文件查看（用完改回 `none` 并 reload）；对原文跑 `EXPLAIN (ANALYZE, BUFFERS)`。
 - **建索引后必须验证实发 SQL 的执行计划**：优化器可能不选新索引；PostgreSQL 以
   `EXPLAIN (ANALYZE, BUFFERS)` 验证，必要时 `ANALYZE <table>`。历史 MySQL 8.4 的 join 成本
-  经验与 mapper 条件 hint 见 #185 与 `OaProcessMapper.xml` selectProcessPage。
+  经验见 #185（原 `OaProcessMapper.xml` 的 MySQL optimizer hint 已随 #639 切换移除，保留 `idx_oa_process_user_create_time` 索引）。
 
 ## 一轮完整执行
 
@@ -153,3 +153,9 @@ TARGET=10000 FINISHED=4000 node perf/seed.mjs
 （Phase A/B 已成功，Phase C 附件全失败并中止）。需要容器内造数时，必须同时把 `lingshu-oa-server` 的
 `S3_PUBLIC_ENDPOINT` 指到同一个容器可达地址，不要只改 `MINIO_PUT_BASE`。
 宿主机 TUN 代理只污染 `host.docker.internal` 的解析，`localhost` 直连不受影响。
+
+## 旧 MySQL 8.4 基线归档（#639 review）
+
+PostgreSQL 切换前的 MySQL 版 `perf/ops` 脚本逐字归档在 [`ops/archive-mysql/`](ops/archive-mysql/README.md)
+（可复跑流程、旧 compose `486d0d51` + `mysql:8.4` + 旧 jar、与活跃 PG 脚本/自测的隔离说明见该 README）。
+活跃 `perf/ops/*.sh` 与 `perf/project.json` 只面向 PostgreSQL，不引用归档目录。

@@ -5,7 +5,7 @@
 - 日期：2027-01-01
 - 被测基线：集成分支 `feat/pg-migration-639`（T06 合并 tip `250716e1`）+ 本票验收修复提交
 - 执行环境：本机 macOS arm64（Apple M1 Pro，10 vCPU / 32 GB）+ Docker Desktop 29.9.2 / Compose v5.6.1（给 Docker VM 10 vCPU / 8 GB）；JDK 21.0.12、Maven 3.9.16、Node `22.24.0`（宿主机默认 Node 24.18.1，本票使用项目固定版本 v22.24.0 执行前端/真栈/安全脚本）。
-- 一句话结论：**P0 全部验收项通过。** 空库启动、种子登录与权限、Flowable 8 引擎、全部业务域、事务隔离/行锁/并发/幂等、数据库+对象存储+流程定义备份恢复、旧 MySQL 栈回滚演练、全量 verify、真栈回归、安全套件（76 定向 + 22 浏览器 + 存储型 XSS + ZAP 被动）、发布构建与同环境 MySQL vs PostgreSQL 性能对比均已实跑取证；发现并修复 1 个真实 PostgreSQL 时间过滤兼容缺陷、1 个假绿合同断言、1 个真栈 e2e 竞态与若干安全/恢复脚本缺陷。原始 MySQL 卷全程只读复制、内容摘要前后一致，未操作生产。
+- 一句话结论：**迁移/功能/数据/安全/回归/恢复演练验收通过**：空库启动、种子登录与权限、Flowable 8 引擎、全部业务域、事务隔离/行锁/并发/幂等、数据库+对象存储+流程定义备份恢复、旧 MySQL 栈回滚演练、全量 verify、真栈回归、安全套件（76 定向 + 22 浏览器 + 存储型 XSS + ZAP 被动）与发布构建均已实跑取证；发现并修复 1 个真实 PostgreSQL 时间过滤兼容缺陷、1 个假绿合同断言、1 个真栈 e2e 竞态与若干安全/恢复脚本缺陷。**性能不做绝对通过或无回退声明**：仅在同环境、同数据、同负载单轮对比下 PostgreSQL 相对 MySQL 吞吐不退化、整体与 findPending 延迟更低；两栈均未达绝对阈值（findPending p95≤500ms），且存在 PG 慢 SQL ≥100ms 30 条 vs MySQL 0 条、PG 服务端 CPU/内存更高、MySQL 侧为旧代码 `486d0d51` 与单机单轮等遗留风险/对比局限，详见 §9/§10。原始 MySQL 卷全程只读复制、内容摘要前后一致，未操作生产。
 
 ## 1. 范围与方法
 
@@ -24,8 +24,8 @@
 
 | 验收项（#647 + #639 P0） | 结论 | 证据 / 计数 |
 | --- | --- | --- |
-| 空库启动、种子账号登录、权限与菜单 | 通过 | 全新卷起栈：baseline check **26/0**，demo smoke OK；`admin/user/alice/bob/carol` 5/5 登录；`make db-verify` **5/5**；API 套件权限矩阵 138/138 |
-| Flowable 8 引擎、全业务域、并发/行锁/幂等 | 通过 | `make db-integration` **74/74**（原 73 + 本票新增 1 条日期过滤回归；覆盖 Flowable 引擎、审批并发 11 条、考勤/报销/人事/日程/公告/知识库/附件/权限）；真栈 API **138/138** + 功能 **60/60** |
+| 空库启动、种子账号登录、权限与菜单 | 通过 | 全新卷起栈：baseline check **26/0**，demo smoke OK；`admin/user/alice/bob/carol` 5/5 登录；`make db-verify` **6/6**（含 V2 用户角色唯一约束校验）；API 套件权限矩阵 138/138 |
+| Flowable 8 引擎、全业务域、并发/行锁/幂等 | 通过 | `make db-integration` **80/80**（含大小写不敏感搜索 2 条、角色/部门并发与锁序 4 条；覆盖 Flowable 引擎、审批并发 11 条、考勤/报销/人事/日程/公告/知识库/附件/权限）；真栈 API **138/138** + 功能 **60/60** |
 | 数据库和对象存储备份恢复 | 通过（并修复手册缺陷） | 隔离栈实跑：PG `pg_dump` + MinIO `mc mirror` + `process-definitions` 卷 tar；销毁卷重建后恢复；20 张关键表行数前后一致、health UP、baseline 26/0、smoke OK、Flowable 历史/自定义审批可查、附件下载 SHA256 一致、恢复后可新发起审批 |
 | 旧镜像配套旧数据回滚，保留 MySQL 原始数据 | 通过 | 旧镜像 V150 + 旧数据副本、旧提交 `486d0d51` 旧栈 + 旧数据副本均启动健康、5/5 登录、Flowable/业务数据可读；原卷内容摘要前后一致（见 §4） |
 | 发现真实业务数据须另定迁移方案 | 本地无真实业务数据 | `guigu-oa_mysql-data` 为开发/测试数据（92 用户中 87 为 `api*`/`stkmxh*` 测试账号或已软删、160 条审批均为演示/测试标题、日期集中在 2026-12-10~11）；`go-admin-pro_mysql-data` 为另一 Go 项目 22 个 `go_admin_pro_test*` 测试库。保留原卷；若未来出现真实业务数据，另立迁移方案（backlog #666） |
@@ -33,7 +33,7 @@
 | 真栈回归 | 通过 | `ci-stack`（干净起栈 + API 单轮 + 功能）3m53s，API **138/138**、功能 **60/60**；`compat-static` 2m12s，**358 passed / 144 skipped / 0 failed** |
 | 安全套件 | 通过 | 定向 **76/76**；浏览器安全用例 **22/22**（含存储型 XSS）；ZAP 2.17.0 被动 baseline **0 High / 7 Medium / 4 Low / 5 Info**（全部为既有接受项/观察项）；详见 §7 |
 | 发布构建 | 通过 | `make release-build` **exit 0**，9.0s；jar 95MB / dist 生成（校验和见 §5.3） |
-| 同数据同负载性能对比 | 相对通过（PG ≥ MySQL）；绝对阈值见 §9 风险 | 同机同数据（10k 实例）同 k6（2.3.0）混合负载，实测吞吐/延迟/慢 SQL/CPU/内存；PG 吞吐 90.6 req/s vs MySQL 83.3 req/s（两次 MySQL 正式轮 52.1–83.3），findPending p95 两栈均未达 500ms 阈值 |
+| 同数据同负载性能对比 | 仅相对不退化；绝对阈值未达标（两栈共有），不声明性能绝对通过或无回退 | 同机同数据（10k 实例）同 k6（2.3.0）混合负载，实测吞吐/延迟/慢 SQL/CPU/内存；PG 吞吐 90.6 req/s vs MySQL 83.3 req/s（两次 MySQL 正式轮 52.1–83.3），findPending p95 两栈均未达 500ms 阈值（PG 798.8ms / MySQL 1041.3ms）；PG 慢 SQL ≥100ms 30 条 vs MySQL 0 条，PG 服务端 CPU/内存更高，MySQL 为旧代码 `486d0d51`、单机单轮；遗留风险见 §9/§10 |
 | 不操作生产 | 符合 | 未连接生产、未操作生产 |
 
 ## 3. 备份恢复演练（隔离栈）
@@ -56,7 +56,7 @@ docker compose -p lingshu-it-t07-restore exec -T postgres \
   | gzip > backup/backup.sql.gz
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --network lingshu-it-t07-restore_default \
   --env-file backup.env -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
-  bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
+  bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158 \
   -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
       && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite "src/$S3_BUCKET" /backup'
 docker run --rm -v lingshu-it-t07-restore_process-definitions:/src:ro \
@@ -73,7 +73,7 @@ gunzip -c backup/backup.sql.gz | docker compose -p lingshu-it-t07-restore exec -
   sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --network lingshu-it-t07-restore_default \
   --env-file backup.env -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
-  bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
+  bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158 \
   -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
       && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite /backup "src/$S3_BUCKET"'
 docker volume create lingshu-it-t07-restore_process-definitions
@@ -172,8 +172,8 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 
 | 命令 | 结果 | 说明 |
 | --- | --- | --- |
-| `make db-verify` | **5/5** 通过（7.0 s 测试时间） | 真实 PostgreSQL + pgvector 空库执行 V1 基线：64 张业务表、种子、幂等、identity、生成列、demo 迁移、`vector`/`pg_trgm`/`pg_stat_statements` |
-| `make db-integration` | **74/74** 通过 | 真实 PostgreSQL HTTP 合同与并发写入：Flowable 引擎/审批流转、权限并发、考勤/报销/人事/日程/公告/知识库/附件（真实 MinIO）、审批并发 11 条、行锁/幂等/回滚；**原 73 条 + 本票新增 `PostgresIdentityDbIntegration.dateRangeFiltersBindTimestampsOnPostgresForUsersLoginAndOperLogs` 1 条** |
+| `make db-verify` | **6/6** 通过 | 真实 PostgreSQL + pgvector 空库执行 V1 基线 + V2 `sys_user_role(user_id, role_id)` 唯一约束：Flyway 当前版本 `2`（2 条迁移），64 张业务表、种子、幂等、identity、生成列、demo 路径 11 条迁移（当前版本 `159`）、`vector`/`pg_trgm`/`pg_stat_statements`；V2 校验重复关系被拒且物理删除后可重新授予 |
+| `make db-integration` | **80/80** 通过 | 真实 PostgreSQL HTTP 合同与并发写入：Flowable 引擎/审批流转、权限并发、考勤/报销/人事/日程/公告/知识库/附件（真实 MinIO）、审批并发 11 条、行锁/幂等/回滚；含 `PostgresIdentityDbIntegration.seededAdminLogsInAndReadsBackofficeOnPostgresBaseline` 日期过滤回归；评审修复新增 `PostgresCaseInsensitiveSearchDbIntegration` 2 条（全部补齐搜索入口）与 `PostgresAuthConcurrencyDbIntegration` 4 条（交叉并发、删角色并发、部门/角色首条锁定读），合计 74 + 6 = 80 |
 
 ### 5.3 发布构建（`make release-build`）
 
@@ -233,6 +233,7 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 - **数据**：两栈均全新卷，同一 `perf/seed.mjs`、`TARGET=10000 FINISHED=4000 CONCURRENCY=20`。造数后 9 张关键表行数完全一致：`oa_process=10001`、`oa_process_record=14002`、`ACT_RU_TASK=6000`、`ACT_RU_EXECUTION=12000`、`ACT_HI_PROCINST=10001`、`ACT_HI_TASKINST=10001`、`ACT_HI_ACTINST=38005`、`ACT_GE_BYTEARRAY=26015`、`oa_attachment=111`。造数耗时 PG **44 s** vs MySQL **68 s**（MySQL 早前同配置一轮 74 s）。
 - **负载**：同一 k6 资产 `perf/mixed.js`，k6 镜像 `grafana/k6:2.3.0@sha256:2dd4756e…`，负载经 `host.docker.internal:<server-port>` 直连后端（client 容器停掉）；权重为读 70%（findPending 25 / show 20 / findProcessed 10 / findStarted 5 / processTypeAll 10）、写 25%（approve 15 / startUp 10）、登录 5%。每栈先 warm-up（`TIER=smoke`：1 VU × 8 动作各 1 次）再跑正式轮（`TIER=baseline`：30 s 爬坡到 20 VU + 5 min 稳态，无 think time）；正式轮 PG 343 s / MySQL 352 s。
 - **采样与取证**：`perf/ops/observe.sh` 以 `docker stats --no-stream` 约 1 Hz（实际约 3 s/次，109–110 个样本）采 CPU/内存；慢 SQL 阈值统一 **100 ms**：PG `ALTER SYSTEM SET log_min_duration_statement=100; SELECT pg_reload_conf();` 从 docker logs 按正式轮起始时间取证，并采集 `pg_stat_statements`；MySQL 设置 `slow_query_log=ON`、`long_query_time=0.1`、`log_output=FILE`、`slow_query_log_file=/var/lib/mysql/slow-my-baseline.log`，重启应用让连接池新会话继承阈值，暖机后 `FLUSH SLOW LOGS`，正式轮结束取证。
+- **可复跑基线资产**：旧 MySQL 版 `perf/ops` 脚本已按 `486d0d51` 原文归档到 [`perf/ops/archive-mysql/`](../../perf/ops/archive-mysql/README.md)（含旧 compose `486d0d51` + `mysql:8.4` + 旧 jar + 同 `perf/seed.mjs`/`perf/mixed.js` 负载的复跑步骤；与活跃 PG 脚本/Nx 目标/selftest 隔离）。
 - 原始结果与日志：`/tmp/t07-evidence/perf/{pg,my}-baseline.{json,console}`、`stats-{pg,my}-baseline.csv`、`pg-slow.log`、`pg-stat-statements.txt`、`my-slow.log`、`{pg,my}-counts-{seed,after}.txt`、`{pg,my}-seed-summary.json`（本机证据，不入仓）。
 
 ### 9.2 结果对比（正式轮，MySQL 取修正慢日志后的正式轮）
@@ -257,23 +258,23 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 
 ### 9.3 结论与风险
 
-- **相对结论**：同机、同数据、同负载下，PostgreSQL 的吞吐不低于 MySQL（90.6 vs 83.3 req/s，早前 MySQL 行本轮更低，观测波动范围 52–83 req/s），整体 p95/p99 与 findPending p95/p99 更低，造数耗时更短（44 vs 68 s）；数据库 CPU 更低、服务端 CPU 更高，总 CPU（约 9.3 vs 8.7 核）与总内存（约 2.87 vs 2.78 GiB）接近。**未发现迁库导致性能回退**。
-- **风险 1（绝对基线未达，两栈共有）**：两栈均未达 `perf/mixed.js` 的 `findPending p95 ≤ 500 ms` 阈值（PG 799 ms / MySQL 1041 ms），且本轮吞吐 90.6/83.3 req/s 明显低于 2026-10 历史文档的 ~362 req/s（不同应用版本与运行条件，仅作参考）。PG `pg_stat_statements` 指向 findPending 链路的 Flowable 查询（ACT_RU_EXECUTION+PROCDEF 单查询总耗时 525 s、平均返回 500 行/次；ACT_RU_TASK count/select 合计 260 s），MySQL 慢日志虽无 ≥100 ms 单语句，但总延迟同样被 findPending 拉高。**后续应单独立项做 findPending/Flowable 查询计划与索引优化（删去 MySQL 专用 optimizer hint 的存量影响、评估分页计数/列表查询与连接池/GC），复测后再按当前应用版本校准性能阈值**；这不改变本次「相对 MySQL 不退化」的结论。
-- **风险 2（测量方差与局限）**：单机单轮正式轮，MySQL 同负载两次正式轮吞吐 52.1 / 83.3 req/s 说明存在主机调度/热身方差；MySQL 侧为 `486d0d51` 应用，PG 侧为当前 tip（含 T02–T05 PG 兼容修复，非纯数据库变量）；绝对数字不能移植到生产，建议生产前在目标硬件以多轮中位数复测。
+- **相对结论（限定口径）**：同机、同数据、同负载单轮下，PostgreSQL 的吞吐不低于 MySQL（90.6 vs 83.3 req/s，早前 MySQL 同负载轮更低，观测波动范围 52–83 req/s），整体 p95/p99 与 findPending p95/p99 更低，造数耗时更短（44 vs 68 s）；数据库 CPU 更低、服务端 CPU 更高，总 CPU（约 9.3 vs 8.7 核）与总内存（约 2.87 vs 2.78 GiB）接近。**该结论仅指本环境单轮的相对对比，不等于性能绝对通过或「无回退」证明**：绝对阈值未达标、PG 慢 SQL 现象、CPU/内存差异与对比局限均列为遗留风险。
+- **风险 1（绝对基线未达，两栈共有）**：两栈均未达 `perf/mixed.js` 的 `findPending p95 ≤ 500 ms` 阈值（PG 798.8 ms / MySQL 1041.3 ms），且本轮吞吐 90.6/83.3 req/s 明显低于 2026-10 历史文档的 ~362 req/s（不同应用版本与运行条件，仅作参考）。PG `pg_stat_statements` 指向 findPending 链路的 Flowable 查询（ACT_RU_EXECUTION+PROCDEF 单查询总耗时 525 s、平均返回 500 行/次；ACT_RU_TASK count/select 合计 260 s），MySQL 慢日志虽无 ≥100 ms 单语句，但总延迟同样被 findPending 拉高；PG 侧慢 SQL（≥100 ms）30 条（合计 3615.6 ms，最大 175.9 ms）而 MySQL 0 条，均说明绝对阈值与慢 SQL 治理仍需后续优化。**后续应单独立项做 findPending/Flowable 查询计划与索引优化（评审修复已移除原 MySQL optimizer hint，但尚未重跑压测；需复测评估分页计数/列表查询与连接池/GC），复测后再按当前应用版本校准性能阈值**；这不改变本次「同环境单轮相对 MySQL 吞吐不退化」的限定结论，也不构成绝对阈值通过。
+- **风险 2（测量方差与局限）**：单机单轮正式轮，MySQL 同负载两次正式轮吞吐 52.1 / 83.3 req/s 说明存在主机调度/热身方差；MySQL 侧为 `486d0d51` 应用，PG 侧为当前 tip（含 T02–T05 PG 兼容修复，非纯数据库变量）；PG 服务端 CPU/内存更高（626.4%/2331.5 MiB 均值 vs 509.0%/1840.9 MiB），绝对数字不能移植到生产，建议生产前在目标硬件以多轮中位数复测。
 
 ## 10. 残留风险与后续
 
-1. **H2 合同测试仍保留 test-only 历史 schema**：生产 Flyway 只有 PostgreSQL V1 基线 + demo 迁移；H2 合同测试通过 `classpath:db/h2migration` 加载 test-only 旧 MySQL 迁移快照，真实 PostgreSQL 测试（`db:verify` / `db:integration`）逐步替代，后续新增迁移只写 PostgreSQL 方言。
+1. **H2 合同测试仍保留 test-only 历史 schema**：生产 Flyway 只有 PostgreSQL V1 基线 + V2 用户角色唯一约束 + demo 迁移（当前普通版本 2、迁移 2 条）；H2 合同测试通过 `classpath:db/h2migration` 加载 test-only 旧 MySQL 迁移快照，真实 PostgreSQL 测试（`db:verify` / `db:integration`）逐步替代，后续新增迁移只写 PostgreSQL 方言。
 2. **本地无真实业务数据**：旧 MySQL 卷为开发/演示/测试数据，本次不做数据搬迁；若未来出现真实业务数据，须另立迁移方案（#666）并保留原卷，不在切换范围自动迁移/删除。
 3. **旧版回滚边界**：回滚必须匹配旧编排/旧镜像/旧数据版本；`486d0d51` 与 `b948803d` 的旧编排一致。旧 MinIO 卷属主为 root，升级到非 root MinIO 前需按手册用 `--user 0:0` 修正（仅在保留旧数据时）。旧客户端镜像（`guigu-oa-client` 等）若早于 #535 仍监听 80，回滚应以对应提交重建或使用匹配版本镜像。
 4. **镜像构建环境差异**：本机 Docker 容器无法访问外网 Maven/npm，本次演练/回归/性能对比使用宿主机构建的 jar/dist 覆盖本地运行时镜像；未在本机重跑 Dockerfile 完整构建与发布镜像构建。CI 的 PR/Regression/Security 与 Release 流程仍以 Buildx 构建正式镜像，发版前应按 CI 验证。
 5. **ZAP 本机首次启动超时**：需预先准备 ZAP 2.17.0（SHA256 校验通过）并允许首次 addon 更新检查；CI 周任务已缓存 ZAP 且承载常态化被动扫描，PR 日常安全口径为 76 定向 + 22 浏览器用例。
-6. **性能对比局限**：单机单轮对比，绝对数字不可移植；MySQL 侧使用 `486d0d51`（迁移前最后一版代码），PostgreSQL 侧为当前 tip（包含 T02–T05 的 PG 兼容修复），存在应用代码差异；负载为 `perf/mixed.js` 20 VU 混合读写（含登录 5%）、慢 SQL 阈值 100ms，不覆盖所有业务域路径。
+6. **性能对比局限**：单机单轮对比，绝对数字不可移植；MySQL 侧使用 `486d0d51`（迁移前最后一版代码），PostgreSQL 侧为当前 tip（包含 T02–T05 的 PG 兼容修复），存在应用代码差异；负载为 `perf/mixed.js` 20 VU 混合读写（含登录 5%）、慢 SQL 阈值 100ms，不覆盖所有业务域路径；两栈均未达 findPending p95≤500ms，PG 慢 SQL ≥100ms 30 条且服务端 CPU/内存更高，原 MySQL optimizer hint 已在评审修复中移除但未重跑压测。旧 MySQL 版 `perf/ops` 脚本已归档到 `perf/ops/archive-mysql/`（README 含复跑步骤），供同环境复现该对比。
 7. **Redis 未纳入整栈数据恢复清单**：Redis 承载权限失效/在线会话（AOF），整栈恢复仅重建空卷时用户需重新登录；权限失效状态可从数据库重建，按现有设计接受。
 8. **历史文档**：`docs/testing/plan.md` 仍记录 2026-10 的五类测试计划/MySQL 栈快照（历史文档保留不改写），本报告与 [report.md](report.md) 为 PostgreSQL 迁移 P0 当前验收口径。
 
 ## 11. 结论与签署
 
-- **结论**：`feat/pg-migration-639` 满足 P0 验收标准，可进入后续知识库版本/检索功能建设；验收发现的 PostgreSQL 兼容缺陷与安全/恢复脚本缺陷均已修复并回归验证。
+- **结论**：`feat/pg-migration-639` 的迁移/功能/数据/安全/回归/恢复演练满足 P0 验收标准，可进入后续知识库版本/检索功能建设；验收发现的 PostgreSQL 兼容缺陷与安全/恢复脚本缺陷均已修复并回归验证。性能仅保留「同环境同数据同负载相对 MySQL 吞吐不退化、整体与 findPending 延迟更低」的限定结论；绝对阈值未达标（两栈共有）、PG 慢 SQL/服务端 CPU 与内存更高、MySQL 侧旧代码与单机单轮等遗留风险见 §9/§10，不作为性能绝对通过或「无回退」声明。
 - **验收人**：T07 实现者（自动化实测）；**日期**：2027-01-01。
 - 复跑入口：恢复/回滚见 §3/§4 命令；全量 `TZ=Asia/Shanghai ./scripts/verify.sh`；真栈 `make regression`；安全 `ZAP_HOME=… ./scripts/test-round.sh ci-security`；真实库 `make db-verify && make db-integration`；发布构建 `make release-build`；性能脚本见 §9。

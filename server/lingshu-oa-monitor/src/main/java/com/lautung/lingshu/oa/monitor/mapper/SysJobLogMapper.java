@@ -8,9 +8,9 @@ import org.apache.ibatis.annotations.Param;
 /**
  * 定时任务执行记录 Mapper（ADR 0060，#238）。
  *
- * <p>保留策略的 SQL 是手写的：MySQL 不允许 DELETE 的子查询直接引用目标表，
- * 也不允许 IN 子查询带 LIMIT，所以按「派生表再包一层」的形状写
- * （{@code DELETE … WHERE id NOT IN (SELECT id FROM (SELECT … ORDER BY id DESC LIMIT n) t)}）。
+ * <p>保留策略的 SQL 是手写的：按「派生表再包一层」的形状写
+ * （{@code DELETE … WHERE id NOT IN (SELECT id FROM (SELECT … ORDER BY id DESC LIMIT n) t)}），
+ * 兼容 PostgreSQL 与历史 MySQL/H2 的 DELETE 子查询限制。
  */
 public interface SysJobLogMapper extends BaseMapper<SysJobLog> {
 

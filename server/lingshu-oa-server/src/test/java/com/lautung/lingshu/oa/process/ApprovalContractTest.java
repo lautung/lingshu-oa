@@ -790,6 +790,13 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
                         .param("status", "2"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.total").value(0));
+        mockMvc.perform(get("/admin/process/1/10")
+                        .header("token", adminToken)
+                        .param("createTimeEnd", "not-a-date"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.startsWith("时间格式无效")));
     }
 
     @Test

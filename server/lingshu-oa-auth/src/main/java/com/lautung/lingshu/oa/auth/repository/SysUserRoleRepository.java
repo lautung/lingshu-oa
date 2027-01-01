@@ -10,7 +10,8 @@ import java.util.List;
 
 /**
  * 用户角色关联持久化入口（#455，ADR 0086）：按用户/角色读与按固定侧清理收在这里，
- * service 不再构造 Wrapper。
+ * service 不再构造 Wrapper。关系表有 (user_id, role_id) 唯一约束，清理走物理删除，
+ * 避免逻辑删除残留行占用唯一键（#639 review）。
  */
 @Repository
 public class SysUserRoleRepository extends CrudRepository<SysUserRoleMapper, SysUserRole> {
@@ -27,15 +28,13 @@ public class SysUserRoleRepository extends CrudRepository<SysUserRoleMapper, Sys
                 .eq(SysUserRole::getRoleId, roleId));
     }
 
-    /** 清空用户的角色关联行（逻辑删除）。 */
+    /** 清空用户的角色关联行（物理删除）。 */
     public boolean deleteByUserId(Long userId) {
-        return baseMapper.delete(new LambdaQueryWrapper<SysUserRole>()
-                .eq(SysUserRole::getUserId, userId)) > 0;
+        return baseMapper.deletePhysicallyByUserId(userId) > 0;
     }
 
-    /** 清空角色的成员关联行（逻辑删除）。 */
+    /** 清空角色的成员关联行（物理删除）。 */
     public boolean deleteByRoleId(Long roleId) {
-        return baseMapper.delete(new LambdaQueryWrapper<SysUserRole>()
-                .eq(SysUserRole::getRoleId, roleId)) > 0;
+        return baseMapper.deletePhysicallyByRoleId(roleId) > 0;
     }
 }

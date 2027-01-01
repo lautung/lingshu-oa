@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.attachment.AttachmentService;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -66,7 +67,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @PostgresDbIntegrationTest
 class PostgresAttachmentDbIntegration {
 
-    private static final String MINIO_IMAGE = "bitnamilegacy/minio:2025.7.23-debian-12-r5";
+    private static final String MINIO_IMAGE = "bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20";
     private static final String BUCKET = "lingshu-oa-attachments-pg-it";
     private static final String ACCESS_KEY = "pg-it-access-key";
     private static final String SECRET_KEY = "pg-it-secret-key";
@@ -490,7 +491,7 @@ class PostgresAttachmentDbIntegration {
     }
 
     private String token(long userId, String username) {
-        return authTokens.token(userId, username);
+        return PostgresTestFixtures.token(authTokens, userId, username);
     }
 
     private String lastUploadUrl;

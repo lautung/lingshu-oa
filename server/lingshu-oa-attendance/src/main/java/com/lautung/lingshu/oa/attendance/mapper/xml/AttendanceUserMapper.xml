@@ -63,8 +63,8 @@
             and u.is_deleted = 0
             and u.status = 1
             <if test="name != null and name != ''">
-                and (lower(u.name) like lower(CONCAT('%', #{name}, '%'))
-                     or lower(u.username) like lower(CONCAT('%', #{name}, '%')))
+                and (LOWER(u.name) LIKE LOWER(CONCAT('%', #{name}, '%'))
+                     or LOWER(u.username) LIKE LOWER(CONCAT('%', #{name}, '%')))
             </if>
             <if test="userId != null">
                 and u.id = #{userId}

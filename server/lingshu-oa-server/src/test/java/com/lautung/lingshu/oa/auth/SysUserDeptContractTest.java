@@ -300,6 +300,13 @@ class SysUserDeptContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.records[*].username", containsInAnyOrder("t249-time-early")));
+
+        // 非法时间格式走命名 201 拒绝（#639 review），不落成全局异常。
+        mockMvc.perform(userPage(101, "?createTimeBegin=not-a-date"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.startsWith("时间格式无效")));
     }
 
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder userPage(

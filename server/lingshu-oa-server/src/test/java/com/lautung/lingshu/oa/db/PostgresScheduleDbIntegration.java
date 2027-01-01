@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.demo.repository.DemoScheduleRepository;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -461,7 +462,7 @@ class PostgresScheduleDbIntegration {
     }
 
     private String token(long userId, String username) {
-        return authTokens.token(userId, username);
+        return PostgresTestFixtures.token(authTokens, userId, username);
     }
 
     private long eventIdOf(String title) {
@@ -494,8 +495,7 @@ class PostgresScheduleDbIntegration {
     }
 
     private static long longValue(MvcResult result, String path) throws Exception {
-        Object raw = JsonPath.read(result.getResponse().getContentAsString(), path);
-        return ((Number) raw).longValue();
+        return PostgresTestFixtures.longValue(result, path);
     }
 
     private static String bookingBody(long roomId, String subject, LocalDateTime start,

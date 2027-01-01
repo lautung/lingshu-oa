@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.audit.service.SysOperLogService;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
@@ -49,6 +50,7 @@ public class SysOperLogController {
     public Result index(@PathVariable Long page,
                         @PathVariable Long limit,
                         SysOperLogQueryVo queryVo) {
+        validateTimeRange(queryVo);
         Page<SysOperLog> pageParam = PageWindow.of(page, limit);
         DataScope scope = dataScopeProvider.resolve(LoginUserInfoHelper.getUserId());
         return Result.ok(service.page(pageParam, queryVo, scope));
@@ -78,5 +80,13 @@ public class SysOperLogController {
     public Result clean() {
         service.clean();
         return Result.ok();
+    }
+
+    private void validateTimeRange(SysOperLogQueryVo query) {
+        try {
+            query.validateTimeRange();
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(201, invalid.getMessage());
+        }
     }
 }

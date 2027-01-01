@@ -24,7 +24,7 @@ public class SysRoleRepository extends CrudRepository<SysRoleMapper, SysRole> {
     public IPage<SysRole> pageByRoleName(Page<SysRole> page, String roleName) {
         LambdaQueryWrapper<SysRole> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasLength(roleName)) {
-            wrapper.like(SysRole::getRoleName, roleName);
+            wrapper.apply("LOWER(role_name) LIKE LOWER(CONCAT('%', {0}, '%'))", roleName);
         }
         return baseMapper.selectPage(page, wrapper);
     }
@@ -49,5 +49,25 @@ public class SysRoleRepository extends CrudRepository<SysRoleMapper, SysRole> {
         return baseMapper.selectOne(new LambdaQueryWrapper<SysRole>()
                 .eq(SysRole::getId, id)
                 .last("FOR UPDATE"));
+    }
+
+    /**
+     * 用户角色整体替换的第二步锁定读：按 id 升序锁受影响角色（请求角色 ∪ 用户当前活跃角色）。
+     * 全局锁序为先 sys_user 再 sys_role（#639 review）。
+     */
+    public List<Long> lockAffectedRoleIdsForUserReplacement(Long userId, Collection<Long> requestedRoleIds) {
+        if (userId == null) {
+            return List.of();
+        }
+        return baseMapper.lockAffectedRoleIdsForUserReplacement(userId,
+                requestedRoleIds == null ? List.of() : requestedRoleIds);
+    }
+
+    /** 删除角色时按 id 升序锁 sys_role 行（在用户锁之后）。 */
+    public List<Long> lockByIdsForUpdate(Collection<Long> roleIds) {
+        if (roleIds == null || roleIds.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.lockByIds(roleIds);
     }
 }

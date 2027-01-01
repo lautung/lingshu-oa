@@ -21,6 +21,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -65,8 +66,8 @@ class PostgresBaselineDbVerification {
         String pgDatabase = PostgresTestDatabase.createEmptyDatabase("pg_baseline");
         Flyway pgFlyway = PostgresTestDatabase.flyway(pgDatabase, MIGRATION_LOCATION);
         MigrateResult pgResult = pgFlyway.migrate();
-        assertEquals(1, pgResult.migrationsExecuted, "PG 空库应只执行 V1 基线");
-        assertEquals("1", pgFlyway.info().current().getVersion().getVersion());
+        assertEquals(2, pgResult.migrationsExecuted, "PG 空库应执行 V1 基线与 V2 唯一约束");
+        assertEquals("2", pgFlyway.info().current().getVersion().getVersion());
 
         Snapshot pg = snapshot(PostgresTestDatabase.connect(pgDatabase));
         assertEquals(64, pg.tables().size(), "PG V1 应包含最终 64 张业务表");
@@ -81,12 +82,12 @@ class PostgresBaselineDbVerification {
     void postgresBaselineMigrationIsIdempotent() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_idempotent");
         Flyway first = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
-        assertEquals(1, first.migrate().migrationsExecuted, "空库首次迁移只执行 V1");
+        assertEquals(2, first.migrate().migrationsExecuted, "空库首次迁移执行 V1 + V2");
 
         Snapshot before = snapshot(PostgresTestDatabase.connect(database));
         Flyway second = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
-        assertEquals(0, second.migrate().migrationsExecuted, "重复启动/重复 migrate 不应再执行 V1");
-        assertEquals(1, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
+        assertEquals(0, second.migrate().migrationsExecuted, "重复启动/重复 migrate 不应再执行迁移");
+        assertEquals(2, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
                 "重复 migrate 不应写入新的迁移记录");
         Snapshot after = snapshot(PostgresTestDatabase.connect(database));
         assertEquals(before.counts(), after.counts(), "重复迁移后行数不应变化");
@@ -149,7 +150,7 @@ class PostgresBaselineDbVerification {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_demo");
         Flyway flyway = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION,
                 DEMO_MIGRATION_LOCATION);
-        assertEquals(10, flyway.migrate().migrationsExecuted, "PG 演示路径应执行 V1 + 9 个演示迁移");
+        assertEquals(11, flyway.migrate().migrationsExecuted, "PG 演示路径应执行 V1 + V2 + 9 个演示迁移");
         assertEquals("159", flyway.info().current().getVersion().getVersion());
 
         try (Connection connection = PostgresTestDatabase.connect(database)) {
@@ -224,6 +225,25 @@ class PostgresBaselineDbVerification {
                 assertTrue(rs.next());
                 assertTrue(rs.getLong(1) >= 0, "pg_stat_statements 视图应可查询");
             }
+        }
+    }
+
+    @Test
+    void postgresUserRoleUniqueConstraintRejectsDuplicatesAndAllowsRegrantAfterPhysicalDelete()
+            throws Exception {
+        String database = PostgresTestDatabase.createEmptyDatabase("pg_user_role_unique");
+        PostgresTestDatabase.flyway(database, MIGRATION_LOCATION).migrate();
+
+        try (Connection connection = PostgresTestDatabase.connect(database);
+             Statement statement = connection.createStatement()) {
+            // 基线种子 admin -> super_admin 已存在；同一 (user_id, role_id) 的重复行必须被唯一约束拒绝。
+            assertThrows(SQLException.class, () -> statement.executeUpdate(
+                    "INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (1, 2, 0)"));
+
+            // 关系行清理走物理删除后，重新授予同一角色可以再次插入。
+            statement.executeUpdate("DELETE FROM sys_user_role WHERE user_id = 1 AND role_id = 2");
+            assertEquals(1, statement.executeUpdate(
+                    "INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (1, 2, 0)"));
         }
     }
 

@@ -242,7 +242,7 @@ MinIO 会因为写权限不足启动失败。确认已备份后停栈并修正�
 ```bash
 docker compose -f compose.prod.yaml down --remove-orphans
 docker run --rm --user 0:0 -v lingshu-oa-prod_minio-data:/bitnami/minio/data --entrypoint chown \
-  bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
+  bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20 -R 1001:0 /bitnami/minio/data
 docker compose -f compose.prod.yaml up -d --wait
 ```
 
@@ -269,7 +269,7 @@ docker compose -f compose.prod.yaml exec -T postgres \
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   --network lingshu-oa-prod_default --env-file .env \
   -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
-  bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
+  bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158 \
   -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
       && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite "src/$S3_BUCKET" /backup'
 
@@ -324,7 +324,7 @@ gunzip -c backup-<日期>.sql.gz | docker compose -f compose.prod.yaml exec -T p
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   --network lingshu-oa-prod_default --env-file .env \
   -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
-  bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
+  bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158 \
   -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
       && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite /backup "src/$S3_BUCKET"'
 

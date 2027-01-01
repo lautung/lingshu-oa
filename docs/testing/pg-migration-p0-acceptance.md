@@ -56,7 +56,7 @@ docker compose -p lingshu-it-t07-restore exec -T postgres \
   | gzip > backup/backup.sql.gz
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --network lingshu-it-t07-restore_default \
   --env-file backup.env -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
-  bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
+  bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158 \
   -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
       && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite "src/$S3_BUCKET" /backup'
 docker run --rm -v lingshu-it-t07-restore_process-definitions:/src:ro \
@@ -73,7 +73,7 @@ gunzip -c backup/backup.sql.gz | docker compose -p lingshu-it-t07-restore exec -
   sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --network lingshu-it-t07-restore_default \
   --env-file backup.env -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
-  bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
+  bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158 \
   -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
       && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite /backup "src/$S3_BUCKET"'
 docker volume create lingshu-it-t07-restore_process-definitions

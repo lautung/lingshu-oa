@@ -17,7 +17,7 @@
 - 凭据写入 `chmod 600` 的临时 `--defaults-extra-file`（临时目录 `700`），退出即删，不出现在 `mysql` / `mysqldump` 命令行。
 - 引擎表名只接受 `^(ACT|FLW)_[A-Za-z0-9_]+$`，不符合立即停止，不构造任何 DROP。
 - `--backup-dir` 用 `mysqldump --single-transaction --skip-lock-tables --quick` 写 `.sql.part`，校验非空且包含 `-- Dump completed` 后原子改名为 `.sql`；任何校验失败都不执行 DROP 并清理 `.part`。
-- 离线自测（不需要 MySQL / Docker）：`node scripts/flowable8-cutover-selftest.mjs`。
+- 离线自测脚本 `scripts/flowable8-cutover-selftest.mjs` 已随 #646 归档移除；本目录为只读归档材料（脚本/清单/SQL），不再提供可执行 selftest，PostgreSQL 环境由 Flowable 8 直接建表。
 
 ## 1. 硬前提
 

@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.kb.search.mapper.KbSearchMapper">
+
+    <!--
+      全文检索候选行（#651，ADR 0112）：PostgreSQL 全文索引分块 + 可读草稿的 ILIKE 兜底。
+      - 默认只取正常空间（s.status = 1）已发布当前版本（v.version_no = d.current_version）；
+      - includeDrafts 额外纳入可读草稿（d.status = 0 的实时正文，没进索引）；
+      - includeArchived 放开已归档空间（归档空间的有效角色在 read 谓词里按原角色判可见性，
+        草稿隔离与正文可读性沿用同一谓词）；
+      - includeHistory 放开全部历史版本；按文档聚合由外层 ROW_NUMBER() 取最佳块；
+      - 可读谓词唯一 owner：KbDocMapper.xml#readableDocPredicate（与标题检索共用）。
+    -->
+    <sql id="matchedRows">
+        select c.doc_id as doc_id,
+               v.version_no as version_no,
+               v.title as title,
+               c.chunk_no as chunk_no,
+               c.content as chunk_text,
+               (ts_rank_cd(c.tsv, plainto_tsquery('simple', #{queryText}))
+                 + case when v.title ilike #{likePattern} escape '!' then 0.5 else 0 end
+                 + case when c.content ilike #{likePattern} escape '!' then 0.1 else 0 end) as score,
+               d.current_version as current_version,
+               d.status as status,
+               d.space_id as space_id,
+               s.name as space_name,
+               v.publish_time as publish_time
+        from kb_chunk c
+        join kb_doc_version v on v.doc_id = c.doc_id and v.version_no = c.version_no
+        join kb_doc d on d.id = c.doc_id
+        join kb_space s on s.id = d.space_id
+        where d.node_type = 'DOC'
+          and d.status = 1
+          <if test="!includeArchived">
+            and s.status = 1
+          </if>
+          <if test="!includeHistory">
+            and v.version_no = d.current_version
+          </if>
+          <if test="spaceId != null">
+            and d.space_id = #{spaceId}
+          </if>
+          and <include refid="com.lautung.lingshu.oa.kb.mapper.KbDocMapper.readableDocPredicate"/>
+          and (
+            <if test="queryText != null and queryText != ''">
+              c.tsv @@ plainto_tsquery('simple', #{queryText}) or
+            </if>
+            c.content ilike #{likePattern} escape '!'
+            or v.title ilike #{likePattern} escape '!'
+          )
+        <if test="includeDrafts">
+          union all
+          select d.id as doc_id,
+                 0 as version_no,
+                 d.title as title,
+                 0 as chunk_no,
+                 coalesce(d.content, '') as chunk_text,
+                 0.05 as score,
+                 d.current_version as current_version,
+                 d.status as status,
+                 d.space_id as space_id,
+                 s.name as space_name,
+                 d.publish_time as publish_time
+          from kb_doc d
+          join kb_space s on s.id = d.space_id
+          where d.node_type = 'DOC'
+            and d.status = 0
+            <if test="!includeArchived">
+              and s.status = 1
+            </if>
+            <if test="spaceId != null">
+              and d.space_id = #{spaceId}
+            </if>
+            and <include refid="com.lautung.lingshu.oa.kb.mapper.KbDocMapper.readableDocPredicate"/>
+            and (d.title ilike #{likePattern} escape '!'
+                 or coalesce(d.content, '') ilike #{likePattern} escape '!')
+        </if>
+    </sql>
+
+    <select id="search" resultType="com.lautung.lingshu.oa.vo.kb.KbSearchCandidate">
+        with matched as (
+            <include refid="matchedRows"/>
+        ),
+        ranked as (
+            select m.*,
+                   row_number() over (
+                       partition by m.doc_id
+                       order by m.score desc, m.version_no desc, m.chunk_no asc
+                   ) as rn
+            from matched m
+        )
+        select doc_id, version_no, title, chunk_no, chunk_text, score,
+               current_version, status, space_id, space_name, publish_time
+        from ranked
+        where rn = 1
+        order by score desc, doc_id asc
+        limit #{limit} offset #{offset}
+    </select>
+
+    <select id="count" resultType="long">
+        select count(distinct doc_id)
+        from (
+            <include refid="matchedRows"/>
+        ) matched
+    </select>
+</mapper>

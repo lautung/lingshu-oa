@@ -407,35 +407,23 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
 
         String pattern = "%" + escapeLike(keyword.trim()) + "%";
-        List<KbDoc> matches = docRepository.searchByTitle(spaceId, pattern);
+        // SQL 可读谓词唯一 owner（#651，ADR 0112）：与全文检索共用 readableDocPredicate，
+        // 不再在 Java 侧二次过滤文档可见性；树仍复用 KbPermissionService 同一权限 owner。
+        List<KbDoc> matches = docRepository.searchByTitle(spaceId, pattern, userId, deptId);
+        if (rawSpaceRole == null && matches.isEmpty()) {
+            // 单篇分享用户（rawSpaceRole == null 但有 kb_doc_member）检索无命中是正常的
+            // 「没搜到」，不是无权。
+            return List.of();
+        }
         List<Long> docIds = matches.stream()
                 .filter(n -> KbNodeType.DOC.name().equals(n.getNodeType()))
                 .map(KbDoc::getId)
                 .toList();
         Map<Long, KbRole> docMemberRoles = permissionService.resolveDocMemberRoles(userId, deptId, docIds);
 
-        List<KbDoc> visible = new ArrayList<>();
+        Map<Long, String> userNames = resolveNodeUserNames(matches);
+        List<KbDocTreeNodeVo> result = new ArrayList<>(matches.size());
         for (KbDoc node : matches) {
-            if (KbNodeType.FOLDER.name().equals(node.getNodeType())) {
-                if (rawSpaceRole != null) {
-                    visible.add(node);
-                }
-            } else if (permissionService.canReadDoc(userId, node, rawSpaceRole, docMemberRoles.get(node.getId()))) {
-                visible.add(node);
-            }
-        }
-        if (rawSpaceRole == null && visible.isEmpty()) {
-            // 单篇分享用户（rawSpaceRole == null 但有 kb_doc_member）检索无命中是正常的
-            // 「没搜到」，不是无权：无空间角色也无任何命中时才是真的进不来这个空间。
-            if (hasSharedDoc) {
-                return List.of();
-            }
-            throw forbidden();
-        }
-
-        Map<Long, String> userNames = resolveNodeUserNames(visible);
-        List<KbDocTreeNodeVo> result = new ArrayList<>(visible.size());
-        for (KbDoc node : visible) {
             result.add(toTreeNodeVo(node, space, userId, rawSpaceRole,
                     docMemberRoles.get(node.getId()), userNames));
         }

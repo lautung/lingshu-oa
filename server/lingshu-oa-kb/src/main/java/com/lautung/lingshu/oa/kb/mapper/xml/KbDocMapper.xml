@@ -19,11 +19,89 @@
     <select id="searchByTitle" resultType="com.lautung.lingshu.oa.model.kb.KbDoc">
         select <include refid="docMetadataColumns"/>
         from kb_doc d
+        join kb_space s on s.id = d.space_id
         where d.space_id = #{spaceId}
           and d.is_deleted = 0
           and LOWER(d.title) LIKE LOWER(#{keywordPattern}) ESCAPE '!'
+          and (
+            (d.node_type = 'DOC' and <include refid="readableDocPredicate"/>)
+            or (d.node_type = 'FOLDER' and <include refid="hasSpaceRole"/>)
+          )
         order by d.sort_no asc, d.id asc
     </select>
+
+    <sql id="hasSpaceRole">
+        (
+            s.visibility in ('ALL_READ', 'ALL_EDIT')
+            or (s.visibility = 'PRIVATE' and s.owner_id = #{userId})
+            or exists (
+                select 1 from kb_space_member sm
+                where sm.space_id = s.id
+                  and (
+                    (sm.target_type = 'USER' and sm.target_id = #{userId})
+                    <if test="deptId != null">
+                        or (sm.target_type = 'DEPT' and sm.target_id = #{deptId})
+                    </if>
+                  )
+            )
+        )
+    </sql>
+
+    <sql id="hasDocMember">
+        exists (
+            select 1 from kb_doc_member dm
+            where dm.doc_id = d.id
+              and (
+                (dm.target_type = 'USER' and dm.target_id = #{userId})
+                <if test="deptId != null">
+                    or (dm.target_type = 'DEPT' and dm.target_id = #{deptId})
+                </if>
+              )
+        )
+    </sql>
+
+    <sql id="hasSpaceAdmin">
+        (
+            (s.visibility = 'PRIVATE' and s.owner_id = #{userId})
+            or exists (
+                select 1 from kb_space_member sma
+                where sma.space_id = s.id
+                  and sma.role = 'ADMIN'
+                  and (
+                    (sma.target_type = 'USER' and sma.target_id = #{userId})
+                    <if test="deptId != null">
+                        or (sma.target_type = 'DEPT' and sma.target_id = #{deptId})
+                    </if>
+                  )
+            )
+        )
+    </sql>
+
+    <!--
+      可读文档 SQL 谓词唯一 owner（#651，ADR 0112）：与 KbPermissionService.resolveRawSpaceRole /
+      canReadDoc 同一规则，供标题检索、全文检索与计数共用；调用方需 join kb_space s 并以 d 表示
+      kb_doc 行，参数 userId / deptId 必传（deptId 可空）。
+      规则：d.is_deleted = 0 且 s.is_deleted = 0；有空间原始角色（可见性默认 / PRIVATE owner /
+      命中 USER 或 DEPT 协作者）或文档协作者；已发布可读；草稿（status = 0）仅空间 ADMIN（含
+      PRIVATE owner）、显式文档协作者或「创建人且仍有空间角色」可读（ADR 0081 草稿隔离）。
+    -->
+    <sql id="readableDocPredicate">
+        d.is_deleted = 0
+        and s.is_deleted = 0
+        and (
+            <include refid="com.lautung.lingshu.oa.kb.mapper.KbDocMapper.hasSpaceRole"/>
+            or <include refid="com.lautung.lingshu.oa.kb.mapper.KbDocMapper.hasDocMember"/>
+        )
+        and (
+            (d.status is null or d.status != 0)
+            or <include refid="com.lautung.lingshu.oa.kb.mapper.KbDocMapper.hasSpaceAdmin"/>
+            or <include refid="com.lautung.lingshu.oa.kb.mapper.KbDocMapper.hasDocMember"/>
+            or (
+                d.created_by = #{userId}
+                and <include refid="com.lautung.lingshu.oa.kb.mapper.KbDocMapper.hasSpaceRole"/>
+            )
+        )
+    </sql>
 
     <select id="selectSubtreeNodes" resultType="com.lautung.lingshu.oa.model.kb.KbDoc">
         select <include refid="docMetadataColumns"/>

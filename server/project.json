@@ -47,6 +47,22 @@
         "cwd": "server"
       }
     },
+    "kb-integration": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "mvn -B -ntp -pl lingshu-oa-server -am test -Dtest='PostgresKb*DbIntegration' -Dsurefire.failIfNoSpecifiedTests=false",
+        "cwd": "server"
+      }
+    },
+    "kb-reindex": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "node scripts/kb-reindex.mjs",
+        "cwd": "."
+      }
+    },
     "verify": {
       "executor": "nx:run-commands",
       "options": {

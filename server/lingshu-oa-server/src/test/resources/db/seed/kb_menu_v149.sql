@@ -66,6 +66,14 @@ WHERE p.path='/business/kb/spaces' AND p.type=1 AND p.is_deleted=0
   AND NOT EXISTS (SELECT 1 FROM sys_menu b
                   WHERE b.perms='kb:space:remove' AND b.is_deleted=0);
 
+-- #640 T11 / #651：手动重建检索索引按钮（对应生产 V6 迁移的同名按钮）。
+INSERT INTO sys_menu (parent_id,name,type,path,component,perms,icon,sort_value,status,create_time,update_time,is_deleted)
+SELECT p.id,'重建检索索引',2,'','','kb:reindex','',5,1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,0
+FROM sys_menu p
+WHERE p.path='/business/kb/spaces' AND p.type=1 AND p.is_deleted=0
+  AND NOT EXISTS (SELECT 1 FROM sys_menu b
+                  WHERE b.perms='kb:reindex' AND b.is_deleted=0);
+
 -- ----------------------------
 -- 显式补授 super_admin：授本次新增的两级目录/页面/按钮，不重授全量。
 -- ----------------------------
@@ -75,7 +83,7 @@ FROM sys_role r
 JOIN sys_menu m ON m.is_deleted=0 AND (
        (m.type=0 AND m.path IN ('/business','/business/kb'))
     OR (m.type=1 AND m.path IN ('/business/kb/spaces'))
-    OR (m.type=2 AND m.perms IN ('kb:space:add','kb:space:edit','kb:space:archive','kb:space:remove'))
+    OR (m.type=2 AND m.perms IN ('kb:space:add','kb:space:edit','kb:space:archive','kb:space:remove','kb:reindex'))
 )
 LEFT JOIN sys_role_menu existing
        ON existing.role_id=r.id

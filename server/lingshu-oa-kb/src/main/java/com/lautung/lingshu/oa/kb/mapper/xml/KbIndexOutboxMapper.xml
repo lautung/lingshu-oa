@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.kb.search.mapper.KbIndexOutboxMapper">
+
+    <!--
+      认领到期任务（#651，ADR 0112 / 编排 D11）：PostgreSQL 行锁 + SKIP LOCKED，事务内认领；
+      只锁 Outbox 行，绝不拿 kb_space 锁（与文档写路径锁序无关）。
+    -->
+    <select id="selectDueForUpdateSkipLocked" resultType="com.lautung.lingshu.oa.model.kb.KbIndexOutbox">
+        select id, doc_id, version_no, chunk_no, digest, event_type, status, attempts,
+               next_attempt_time, locked_at, last_error, create_time, update_time
+        from kb_index_outbox
+        where status = 'PENDING'
+          and next_attempt_time &lt;= CURRENT_TIMESTAMP
+        order by id
+        limit #{limit}
+        for update skip locked
+    </select>
+
+    <update id="markProcessing">
+        update kb_index_outbox
+        set status = 'PROCESSING',
+            locked_at = CURRENT_TIMESTAMP,
+            update_time = CURRENT_TIMESTAMP
+        where id in
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </update>
+
+    <update id="requeueStale">
+        update kb_index_outbox
+        set status = 'PENDING',
+            locked_at = null,
+            next_attempt_time = CURRENT_TIMESTAMP,
+            update_time = CURRENT_TIMESTAMP
+        where status = 'PROCESSING'
+          and locked_at is not null
+          and locked_at &lt; #{cutoff}
+    </update>
+
+    <!--
+      手动重建（#651）：为全部存活已发布文档各入队一条整文档任务（version_no = 0）。
+      同文档已有在途重建任务时不重复入队（幂等）。SQL 保持 H2 / PG 双兼容。
+    -->
+    <insert id="insertReindexTasks">
+        insert into kb_index_outbox (doc_id, version_no, chunk_no, digest, event_type, status,
+                                     attempts, next_attempt_time, create_time, update_time)
+        select d.id, 0, 0, null, 'INDEX', 'PENDING', 0,
+               CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+        from kb_doc d
+        where d.node_type = 'DOC'
+          and d.is_deleted = 0
+          and d.status = 1
+          and d.current_version is not null
+          and d.current_version &gt; 0
+          and not exists (
+              select 1 from kb_index_outbox o
+              where o.doc_id = d.id
+                and o.version_no = 0
+                and o.event_type = 'INDEX'
+                and o.status in ('PENDING', 'PROCESSING')
+          )
+    </insert>
+
+    <select id="countByStatus" resultType="java.util.Map">
+        select status as status, count(1) as cnt
+        from kb_index_outbox
+        group by status
+    </select>
+
+    <update id="markDone">
+        update kb_index_outbox
+        set status = 'DONE',
+            locked_at = null,
+            update_time = CURRENT_TIMESTAMP
+        where id = #{id}
+    </update>
+
+    <update id="markRetry">
+        update kb_index_outbox
+        set status = 'PENDING',
+            attempts = #{attempts},
+            next_attempt_time = #{nextAttemptTime},
+            last_error = #{lastError},
+            locked_at = null,
+            update_time = CURRENT_TIMESTAMP
+        where id = #{id}
+    </update>
+
+    <update id="markFailed">
+        update kb_index_outbox
+        set status = 'FAILED',
+            attempts = #{attempts},
+            last_error = #{lastError},
+            locked_at = null,
+            update_time = CURRENT_TIMESTAMP
+        where id = #{id}
+    </update>
+</mapper>

@@ -17,6 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SensitiveDataMaskerTest {
 
+    /** 线性扫描对 65KB 级文本只需毫秒；2s 给 CI 抖动留余量，修复前的回溯会明显超时。 */
+    private static final Duration LARGE_TEXT_TIMEOUT = Duration.ofSeconds(2);
+
     @Test
     void recognizesSensitiveFieldsAcrossCaseAndUnderscores() {
         assertTrue(SensitiveDataMasker.isSensitiveField("password"));
@@ -78,12 +81,22 @@ class SensitiveDataMaskerTest {
 
     @Test
     void masksLargeTextWithoutSeparatorsInLinearTime() {
-        String large = "needle" + "x".repeat(65_474);
+        String large = "needle" + "x".repeat(65_480 - "needle".length());
 
-        String masked = assertTimeoutPreemptively(Duration.ofSeconds(5),
+        String masked = assertTimeoutPreemptively(LARGE_TEXT_TIMEOUT,
                 () -> SensitiveDataMasker.maskText(large));
 
         assertEquals(large, masked);
+    }
+
+    @Test
+    void masksRepeatedNonSensitiveKeyValuesInLinearTime() {
+        String repeated = "a=".repeat(131_072);
+
+        String masked = assertTimeoutPreemptively(LARGE_TEXT_TIMEOUT,
+                () -> SensitiveDataMasker.maskText(repeated));
+
+        assertEquals(repeated, masked);
     }
 
     @Test
@@ -91,7 +104,7 @@ class SensitiveDataMaskerTest {
         String filler = "x".repeat(65_536);
         String text = "payload=" + filler + "\npassword=top-secret, token=\"tok-123\"";
 
-        String masked = assertTimeoutPreemptively(Duration.ofSeconds(5),
+        String masked = assertTimeoutPreemptively(LARGE_TEXT_TIMEOUT,
                 () -> SensitiveDataMasker.maskText(text));
 
         assertEquals("payload=" + filler + "\npassword=***, token=\"***\"", masked);

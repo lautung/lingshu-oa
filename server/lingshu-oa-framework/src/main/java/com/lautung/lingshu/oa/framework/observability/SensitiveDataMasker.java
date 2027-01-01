@@ -204,18 +204,20 @@ public final class SensitiveDataMasker {
             if (match == null) {
                 break;
             }
-            String rawValue = match.rawValue();
+            boolean sensitive = isSensitiveField(match.key());
+            boolean phone = !sensitive && isPhoneField(match.key());
+            if (!sensitive && !phone) {
+                // 非敏感键不解析值，只前进到分隔符之后，防止异常前缀（如 "IllegalStateException: ..."）把后续键值一并吞掉。
+                searchFrom = match.separatorEnd();
+                continue;
+            }
+            KeyValue value = parseKeyValue(text, match.separatorEnd());
+            String rawValue = value.rawValue();
             String replacementValue = null;
             if (!rawValue.isBlank() && !"null".equals(rawValue.trim())) {
-                if (isSensitiveField(match.key())) {
-                    replacementValue = MASKED;
-                } else if (isPhoneField(match.key())) {
-                    replacementValue = maskPhoneValue(rawValue);
-                }
+                replacementValue = sensitive ? MASKED : maskPhoneValue(rawValue);
             }
-
             if (replacementValue == null) {
-                // 非敏感键只前进到分隔符之后，防止异常前缀（如 "IllegalStateException: ..."）把后续键值一并吞掉。
                 searchFrom = match.separatorEnd();
                 continue;
             }
@@ -228,14 +230,14 @@ public final class SensitiveDataMasker {
             } else {
                 sb.append(match.key());
             }
-            sb.append(match.separator());
-            if (match.quotedValue()) {
+            sb.append(text, match.separatorStart(), match.separatorEnd());
+            if (value.quoted()) {
                 sb.append('"').append(replacementValue).append('"');
             } else {
                 sb.append(replacementValue);
             }
-            copyFrom = match.end();
-            searchFrom = match.end();
+            copyFrom = value.end();
+            searchFrom = value.end();
         }
         if (sb == null) {
             return text;
@@ -248,7 +250,7 @@ public final class SensitiveDataMasker {
      * 线性扫描下一个 {@code key=value} / {@code "key":"value"} 候选。
      *
      * <p>不使用回溯正则：旧正则的 key 段在大段无分隔符文本上会从每个起点贪婪匹配到末尾再逐字符回溯，
-     * 形成 O(n²)。这里只检查每个连续 key 字符段的首字母，分隔符与值按位置直接前进。
+     * 形成 O(n²)。这里只检查每个连续 key 字符段的首字母并直接定位分隔符；值仅在命中敏感键时解析。
      */
     private static KeyValueMatch findKeyValueMatch(String text, int from) {
         int length = text.length();
@@ -299,25 +301,25 @@ public final class SensitiveDataMasker {
             return null;
         }
         int separatorStart = keyEnd + 1;
-        int separatorEnd = separatorEnd(text, separatorStart);
+        int separatorEnd = findSeparatorEnd(text, separatorStart);
         if (separatorEnd < 0) {
             return null;
         }
-        return buildKeyValueMatch(text, quoteIndex, separatorStart, separatorEnd,
+        return new KeyValueMatch(quoteIndex, separatorEnd, separatorStart,
                 text.substring(keyStart, keyEnd), true);
     }
 
     private static KeyValueMatch unquotedKeyMatch(String text, int keyStart, int keyEnd) {
-        int separatorEnd = separatorEnd(text, keyEnd);
+        int separatorEnd = findSeparatorEnd(text, keyEnd);
         if (separatorEnd < 0) {
             return null;
         }
-        return buildKeyValueMatch(text, keyStart, keyEnd, separatorEnd,
+        return new KeyValueMatch(keyStart, separatorEnd, keyEnd,
                 text.substring(keyStart, keyEnd), false);
     }
 
     /** 匹配 {@code \s*[=:]\s*}，返回分隔符段结束位置；不匹配返回 -1。 */
-    private static int separatorEnd(String text, int from) {
+    private static int findSeparatorEnd(String text, int from) {
         int index = skipRegexWhitespace(text, from);
         if (index >= text.length()) {
             return -1;
@@ -338,29 +340,16 @@ public final class SensitiveDataMasker {
         return index;
     }
 
-    private static KeyValueMatch buildKeyValueMatch(String text, int start, int separatorStart, int separatorEnd,
-            String key, boolean quotedKey) {
+    private static KeyValue parseKeyValue(String text, int valueStart) {
         int length = text.length();
-        int valueStart = separatorEnd;
-        boolean quotedValue = false;
-        String rawValue;
-        int end;
         if (valueStart < length && text.charAt(valueStart) == '"') {
             int closingQuote = text.indexOf('"', valueStart + 1);
             if (closingQuote >= 0) {
-                quotedValue = true;
-                rawValue = text.substring(valueStart + 1, closingQuote);
-                end = closingQuote + 1;
-            } else {
-                end = unquotedValueEnd(text, valueStart);
-                rawValue = text.substring(valueStart, end);
+                return new KeyValue(text.substring(valueStart + 1, closingQuote), true, closingQuote + 1);
             }
-        } else {
-            end = unquotedValueEnd(text, valueStart);
-            rawValue = text.substring(valueStart, end);
         }
-        return new KeyValueMatch(start, end, separatorEnd, key, quotedKey,
-                text.substring(separatorStart, separatorEnd), quotedValue, rawValue);
+        int end = unquotedValueEnd(text, valueStart);
+        return new KeyValue(text.substring(valueStart, end), false, end);
     }
 
     private static int unquotedValueEnd(String text, int from) {
@@ -390,13 +379,13 @@ public final class SensitiveDataMasker {
 
     private record KeyValueMatch(
             int start,
-            int end,
             int separatorEnd,
+            int separatorStart,
             String key,
-            boolean quotedKey,
-            String separator,
-            boolean quotedValue,
-            String rawValue) {
+            boolean quotedKey) {
+    }
+
+    private record KeyValue(String rawValue, boolean quoted, int end) {
     }
 
     private static String maskIdCards(String text) {

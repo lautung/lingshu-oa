@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, type Response } from '@playwright/test
 
 import { isNextPageRequest, pagedRequestInfo } from '../../helpers/pagination'
 import { PASSWORD } from './oracle'
+import { stackOrigin } from './origin'
 
 /**
  * UI 主路径操作（#121 §6）：真实浏览器操作灵枢办公 Web 前端，断言交给各 spec 里的 oracle。
@@ -21,6 +22,36 @@ export async function uiLogin(page: Page, username: string, password = PASSWORD)
  */
 export async function uiLoginExpectWork(page: Page, username: string): Promise<void> {
   await uiLogin(page, username)
+  await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/\/workbench$/)
+
+  await page.getByRole('button', { name: '处理待办', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '待处理', exact: true })).toBeVisible()
+}
+
+/**
+ * 与 {@link uiLoginExpectWork} 相同落点，但走真实后端登录接口 + 会话 cookie，跳过登录表单
+ * 逐个输入的 UI 交互（#613 T13：60 个功能用例共 114 次登录，登录 UI 由 p0-1-auth / p1-9-workbench
+ * 单独覆盖）。后端登录、会话 cookie 与外壳初始化仍是真栈行为，不 mock。
+ */
+export async function uiLoginByApiExpectWork(page: Page, username: string): Promise<void> {
+  const origin = stackOrigin()
+  const response = await page.request.post(`${origin}/dev-api/admin/system/index/login`, {
+    data: { username, password: PASSWORD },
+  })
+  if (!response.ok()) throw new Error(`登录接口失败：HTTP ${response.status()}`)
+  const payload = (await response.json()) as {
+    code: number
+    message?: string
+    data?: { token?: string }
+  }
+  if (payload.code !== 200 || !payload.data?.token) {
+    throw new Error(`登录失败 ${username}: code=${payload.code} ${payload.message ?? ''}`)
+  }
+  await page
+    .context()
+    .addCookies([{ name: 'lingshu_oa_client_token', value: payload.data.token, url: `${origin}/` }])
+  await page.goto('/workbench')
   await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
   await expect(page).toHaveURL(/\/workbench$/)
 

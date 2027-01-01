@@ -3,7 +3,7 @@ import { runCleanup } from '../helpers/cleanup'
 import { ApiFailure } from './helpers/oracle'
 import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
-import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { confirmMessageBox, rowAcrossPages, uiLoginByApiExpectWork, uiLogout } from './helpers/ui'
 import type { Page } from '@playwright/test'
 
 /**
@@ -33,7 +33,7 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
   try {
     await markAllNoticesRead(oracle, 'user')
 
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/system/notice')
     await expect(page.getByRole('heading', { name: '通知公告' })).toBeVisible()
 
@@ -85,7 +85,7 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
     await expect(page.locator('.notice-meta-row')).toContainText('已发布')
 
     await logout(page)
-    await uiLoginExpectWork(page, 'user')
+    await uiLoginByApiExpectWork(page, 'user')
     const badge = page.locator('.top-bar .el-badge__content')
     await expect(badge).toHaveText('1')
 
@@ -105,7 +105,7 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
     await expect(badge).toBeHidden()
 
     await logout(page)
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/system/notice')
     const publishedRow = await rowAcrossPages(page, title)
     expect(publishedRow).not.toBeNull()
@@ -114,14 +114,14 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
     await expect(page.locator('.el-table__row', { hasText: title })).toContainText('已撤回')
 
     await logout(page)
-    await uiLoginExpectWork(page, 'user')
+    await uiLoginByApiExpectWork(page, 'user')
     await expect(page.locator('.top-bar .el-badge__content')).toBeHidden()
     await page.goto('/notice')
     await expect(page.getByRole('heading', { name: '全部公告' })).toBeVisible()
     await expect(page.locator('.notice-table')).not.toContainText(title)
 
     await logout(page)
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/system/notice')
     const withdrawnRow = await rowAcrossPages(page, title)
     expect(withdrawnRow).not.toBeNull()

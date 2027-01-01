@@ -4,6 +4,7 @@ import { businessToday } from '../helpers/business-date'
 import { runCleanup, type CleanupStep } from '../helpers/cleanup'
 import { test, expect } from './helpers/fixtures'
 import { poll, type Oracle } from './helpers/oracle'
+import { stackOrigin } from './helpers/origin'
 import { composeService, marker, runId } from './helpers/stack'
 import {
   clickWorkItem,
@@ -11,7 +12,7 @@ import {
   decide,
   openWorkList,
   rowAcrossPages,
-  uiLoginExpectWork,
+  uiLoginByApiExpectWork,
   uiLogout,
 } from './helpers/ui'
 
@@ -216,7 +217,7 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
     financeUser = await createFinanceUser(oracle)
 
     // ---------------- admin：四步向导从范例绑定并保存 ----------------
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/system/processSet/processTemplate')
     await expect(page.getByRole('heading', { name: '审批模板', level: 2 })).toBeVisible()
     await page.getByRole('button', { name: '新建', exact: true }).click()
@@ -328,7 +329,7 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
 
     // ---------------- alice：新建并提交真实报销单 5000.01 ----------------
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'alice')
+    await uiLoginByApiExpectWork(page, 'alice')
     await page.goto('/work/my-expense')
     await expect(page.getByRole('heading', { name: '我的报销单' })).toBeVisible()
     await page.getByRole('button', { name: '新建报销' }).click()
@@ -376,7 +377,7 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
 
     // ---------------- bob（部门负责人）：通过后进入金额条件分流 ----------------
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'bob')
+    await uiLoginByApiExpectWork(page, 'bob')
     await clickWorkItem(page, templateName)
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
     await decide(page, '通过')
@@ -425,7 +426,7 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
 
     // ---------------- 财务验收员（角色来源）：查看判断记录并通过 ----------------
     await uiLogout(page)
-    await uiLoginExpectWork(page, financeUser.username)
+    await uiLoginByApiExpectWork(page, financeUser.username)
     await clickWorkItem(page, templateName)
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
     const recordSection = page.locator('.condition-record-section')
@@ -444,7 +445,7 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
 
     // ---------------- alice：历史详情仍能按当时版本解释判断依据 ----------------
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'alice')
+    await uiLoginByApiExpectWork(page, 'alice')
     await openWorkList(page, '已发起')
     await clickWorkItem(page, templateName)
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
@@ -455,7 +456,7 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
 
     // ---------------- admin：台账登记付款 ----------------
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/business/expense/ledger')
     await expect(page.getByRole('heading', { name: '报销台账' })).toBeVisible()
     const ledgerRow = await rowAcrossPages(page, reason, 30)
@@ -532,10 +533,7 @@ test.describe('历史兼容', () => {
     expect((await oracle.pendingRow('bob', processId))?.taskId).toBeTruthy()
 
     composeService('restart')
-    const apiBase = (
-      process.env.API_BASE_URL ||
-      `${(process.env.DEMO_ORIGIN || 'http://localhost:9530').replace(/\/$/, '')}/dev-api`
-    ).replace(/\/$/, '')
+    const apiBase = (process.env.API_BASE_URL || `${stackOrigin()}/dev-api`).replace(/\/$/, '')
     await expect
       .poll(
         async () => {
@@ -563,7 +561,7 @@ test.describe('历史兼容', () => {
       '重启后在途审批任务仍可处理',
     ).toBeTruthy()
 
-    await uiLoginExpectWork(page, 'bob')
+    await uiLoginByApiExpectWork(page, 'bob')
     await clickWorkItem(page, reason)
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
     await decide(page, '通过')
@@ -587,7 +585,7 @@ test.describe('手机端', () => {
     let testError: unknown
     try {
       // ---------------- admin 手机端：范例创建 + 抽屉绑定审批人并保存 ----------------
-      await uiLoginExpectWork(page, 'admin')
+      await uiLoginByApiExpectWork(page, 'admin')
       await page.goto('/system/processSet/templateSet')
       await page.locator('#template-name').fill(templateName)
       await openSelectById(page, '#template-type')
@@ -649,7 +647,7 @@ test.describe('手机端', () => {
 
       // ---------------- alice 手机端：从通用入口发起 ----------------
       await uiLogout(page)
-      await uiLoginExpectWork(page, 'alice')
+      await uiLoginByApiExpectWork(page, 'alice')
       await page.goto('/work/start')
       await expect(page.getByRole('heading', { name: '发起审批', level: 2 })).toBeVisible()
       await page.locator('.template-card', { hasText: templateName }).click()
@@ -667,7 +665,7 @@ test.describe('手机端', () => {
 
       // ---------------- bob 手机端：待处理通过 ----------------
       await uiLogout(page)
-      await uiLoginExpectWork(page, 'bob')
+      await uiLoginByApiExpectWork(page, 'bob')
       await clickWorkItem(page, templateName)
       await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
       await decide(page, '通过')

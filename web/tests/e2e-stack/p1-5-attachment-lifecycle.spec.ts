@@ -1,7 +1,7 @@
 import { test, expect } from './helpers/fixtures'
 import { demoTemplate } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { openWorkList, uiLoginExpectWork, uploadStartAttachment } from './helpers/ui'
+import { openWorkList, uiLoginByApiExpectWork, uploadStartAttachment } from './helpers/ui'
 
 /**
  * P1-5（#121）：附件生命周期——发起前可删、发起后不可删、审批结束保留。
@@ -11,7 +11,7 @@ import { openWorkList, uiLoginExpectWork, uploadStartAttachment } from './helper
 test('附件发起前可在发起页删除', async ({ page, oracle }) => {
   const template = await demoTemplate(oracle)
   const reason = marker('发起前删除')
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await openWorkList(page, '发起审批')
   await page.locator('.template-card', { hasText: template.name }).click()
   await expect(page.getByRole('heading', { name: template.name, level: 2 })).toBeVisible()
@@ -40,7 +40,7 @@ test('附件发起后不可删、审批结束保留且可下载', async ({ page,
   })
 
   // 发起后不可删：详情页没有删除动作，API 也拒绝（已发起随轮次增长，直接按 id 打开详情）。
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await page.goto(`/work/started/${processId}`)
   await expect(page.getByRole('heading', { name: '附件' })).toBeVisible()
   await expect(page.getByText(fileName)).toBeVisible()

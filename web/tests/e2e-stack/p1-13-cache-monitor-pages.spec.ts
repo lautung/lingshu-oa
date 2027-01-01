@@ -1,5 +1,5 @@
 import { test, expect } from './helpers/fixtures'
-import { uiLogin, uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { uiLogin, uiLoginByApiExpectWork, uiLogout } from './helpers/ui'
 
 /**
  * P1-13（#241，ADR 0060）：缓存监控页与缓存列表页的真实栈验收。
@@ -11,7 +11,7 @@ import { uiLogin, uiLoginExpectWork, uiLogout } from './helpers/ui'
  */
 
 test('授予后缓存监控页打开并渲染真实 INFO 卡片', async ({ page }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/cache')
   await expect(page).toHaveURL(/\/monitor\/cache$/)
@@ -43,12 +43,12 @@ test('授予后缓存监控页打开并渲染真实 INFO 卡片', async ({ page 
 test('缓存列表 perm: 键可见且删除 user 的键生效', async ({ page }) => {
   // 三个账号先后登录，各写下一个 perm:cache:<username> 键（无 TTL，直到失效才消失）；
   // 最后以 admin 收尾，保证会话不受删除动作影响。
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
   await uiLogout(page)
   await uiLogin(page, 'user')
   await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
   await uiLogout(page)
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/cacheList')
   await expect(page).toHaveURL(/\/monitor\/cacheList$/)
@@ -76,7 +76,7 @@ test('缓存列表 perm: 键可见且删除 user 的键生效', async ({ page })
 })
 
 test('缓存列表非 perm 前缀只读：键可见但无删除入口', async ({ page }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/cacheList')
   await expect(page.locator('.el-table__row', { hasText: 'perm:cache:admin' })).toBeVisible()
@@ -93,7 +93,7 @@ test('缓存列表非 perm 前缀只读：键可见但无删除入口', async ({
 })
 
 test('没有监控授予的 user 直达缓存两页回落工作台', async ({ page }) => {
-  await uiLoginExpectWork(page, 'user')
+  await uiLoginByApiExpectWork(page, 'user')
 
   await page.goto('/monitor/cache')
   await expect(page).toHaveURL(/\/workbench$/)

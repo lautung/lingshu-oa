@@ -6,7 +6,7 @@ import {
   decide,
   expectWorkItemVisible,
   openWorkList,
-  uiLoginExpectWork,
+  uiLoginByApiExpectWork,
 } from './helpers/ui'
 
 /**
@@ -19,7 +19,7 @@ test('bob 通过一条审批，双视角状态一致', async ({ page, oracle }) 
   const reason = marker('通过路径')
   const processId = await oracle.startApproval('alice', template, reason)
 
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await openWorkList(page, '待处理')
   await clickWorkItem(page, reason)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
@@ -38,7 +38,7 @@ test('bob 已处理列表出现刚通过的审批', async ({ page, oracle }) => 
   const processId = await oracle.startApproval('alice', template, reason)
   await oracle.approve('bob', processId, 1)
 
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await openWorkList(page, '已处理')
   await expectWorkItemVisible(page, reason)
   expect(processId).toBeGreaterThan(0)

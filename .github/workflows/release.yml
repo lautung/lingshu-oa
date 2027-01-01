@@ -121,6 +121,23 @@ jobs:
           npm ci
           npm run build:prod
 
+      # #613 T17：关键产物只在本 job 新构建一次，生成带校验和/版本/提交/运行来源的 manifest
+      # 并上传；publish job 校验完整性后直接装配运行时镜像，不再重复编译。
+      - name: Stage release artifacts
+        run: >-
+          node scripts/release-artifact-manifest.mjs
+          --tag "$GITHUB_REF_NAME"
+          --commit "$GITHUB_SHA"
+          --run-id "$GITHUB_RUN_ID"
+          --run-attempt "$GITHUB_RUN_ATTEMPT"
+          --artifact-dir release-artifacts
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-artifacts
+          path: release-artifacts
+          retention-days: 7
+
   # 阶段二：先推镜像，推成功后才建 Release，避免 Release 指向不存在的镜像。
   publish:
     name: Publish images and release
@@ -133,6 +150,26 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-artifacts
+          path: release-artifacts
+
+      # #613 T17：在构建/推送任何镜像之前校验标签、版本、提交、同一运行来源与产物完整性，
+      # 拒绝外部 PR、跨运行、缺失或篡改产物；通过后装配到运行时 Dockerfile 读取的路径。
+      - name: Verify and assemble release artifacts
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: >-
+          node scripts/release-artifact-verify.mjs
+          --artifact-dir release-artifacts
+          --tag "$GITHUB_REF_NAME"
+          --commit "$GITHUB_SHA"
+          --run-id "$GITHUB_RUN_ID"
+          --run-attempt "$GITHUB_RUN_ATTEMPT"
+          --event "$GITHUB_EVENT_NAME"
+          --assemble
 
       # arm64 在 amd64 runner 上靠 QEMU 跑：两个 Dockerfile 的构建阶段都钉了
       # --platform=$BUILDPLATFORM（#430），跑在模拟器里的只有运行阶段的基础镜像装配
@@ -187,7 +224,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: server
-          file: server/lingshu-oa-server/Dockerfile
+          # #613 T17：运行阶段镜像直接装配已校验 jar（源码构建路径仍为 Dockerfile）
+          file: server/lingshu-oa-server/Dockerfile.runtime
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta-server.outputs.tags }}
@@ -200,7 +238,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: web
-          file: web/Dockerfile
+          # #613 T17：运行阶段镜像直接装配已校验 dist（源码构建路径仍为 web/Dockerfile）
+          file: web/Dockerfile.runtime
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta-web.outputs.tags }}

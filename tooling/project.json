@@ -1,0 +1,377 @@
+{
+  "$schema": "../node_modules/nx/schemas/project-schema.json",
+  "name": "tooling",
+  "targets": {
+    "node-check": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "sharedGlobals",
+        "nodeRuntime",
+        "{workspaceRoot}/web/package.json",
+        "{workspaceRoot}/scripts/check-node-version.mjs"
+      ],
+      "options": {
+        "command": "node scripts/check-node-version.mjs",
+        "cwd": "."
+      }
+    },
+    "check-docs": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "npm --prefix web run check:docs",
+        "cwd": "."
+      }
+    },
+    "check-legacy": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/check-legacy-terms.mjs",
+        "cwd": "."
+      }
+    },
+    "check-shell": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "npm --prefix web run check:shell",
+        "cwd": "."
+      }
+    },
+    "check-contracts": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/check-contract-assertions.mjs",
+        "cwd": "."
+      }
+    },
+    "check-test-tooling": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "npm --prefix web run check:test-tooling",
+        "cwd": "."
+      }
+    },
+    "check-v-html": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "npm --prefix web run check:v-html",
+        "cwd": "."
+      }
+    },
+    "check-tokens": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "npm --prefix web run check:tokens",
+        "cwd": "."
+      }
+    },
+    "check-env": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/check-env-template.mjs",
+        "cwd": "."
+      }
+    },
+    "check-container": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/check-container-hardening.mjs && node scripts/check-container-hardening.mjs --self-test",
+        "cwd": "."
+      }
+    },
+    "check-self": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/self-test-checks.mjs",
+        "cwd": "."
+      }
+    },
+    "check-security-report": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/security-scan.mjs --self-test",
+        "cwd": "."
+      }
+    },
+    "check-zap-baseline": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/zap-baseline.mjs --self-test",
+        "cwd": "."
+      }
+    },
+    "check-test-round": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/test-round-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-branch-prune": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/branch-prune-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-cutover": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/flowable8-cutover-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-perf-ops": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/perf-ops-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-perf-mixed": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/perf-mixed-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-local-scripts": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/local-scripts-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-bench": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/bench-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-affected": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/check-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-bootstrap": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/bootstrap-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-stack": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/stack-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-frontend": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/frontend-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-nx": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node scripts/nx-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-nx-cache": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/nx-cache-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-version": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "npm --prefix web run check:version",
+        "cwd": "."
+      }
+    },
+    "probe-exit": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node -e \"console.log('PATH=' + process.env.PATH); process.exit(Number(process.env.NX_SELFTEST_EXIT || 0))\"",
+        "cwd": "."
+      }
+    },
+    "checks": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "node-check",
+        "check-docs",
+        "check-legacy",
+        "check-shell",
+        "check-contracts",
+        "check-test-tooling",
+        "check-v-html",
+        "check-tokens",
+        "check-env",
+        "check-container",
+        "check-self",
+        "check-security-report",
+        "check-zap-baseline",
+        "check-test-round",
+        "check-branch-prune",
+        "check-cutover",
+        "check-perf-ops",
+        "check-perf-mixed",
+        "check-local-scripts",
+        "check-bench",
+        "check-affected",
+        "check-bootstrap",
+        "check-stack",
+        "check-frontend",
+        "check-nx",
+        "check-nx-cache",
+        "check-version",
+        "check-ci-workflows",
+        "check-ci-affected",
+        "check-release-artifacts"
+      ]
+    },
+    "check-ci-workflows": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/ci-workflow-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-ci-affected": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/ci-affected-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-release-artifacts": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/release-artifact-selftest.mjs",
+        "cwd": "."
+      }
+    }
+  }
+}

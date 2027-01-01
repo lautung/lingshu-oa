@@ -13,7 +13,6 @@ import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
-import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
@@ -23,11 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -59,6 +54,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.AttachmentObjectStoreTestConfiguration;
+import org.springframework.context.annotation.Import;
 
 /**
  * #385 的报销审批闭环合同：提交校验留草稿、状态 CAS 并发防重、同键重放、三态回调与幂等/异值
@@ -71,6 +68,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
+@Import(AttachmentObjectStoreTestConfiguration.class)
 class ExpenseApprovalContractTest {
 
     @Autowired
@@ -817,18 +815,4 @@ jdbcTemplate.update("DELETE FROM oa_business_template");
         return bytes.toByteArray();
     }
 
-    @TestConfiguration
-    static class AttachmentObjectStoreTestConfiguration {
-        @Bean
-        @Primary
-        TestAttachmentObjectStore testAttachmentObjectStore() {
-            return new TestAttachmentObjectStore();
-        }
-
-        @Bean
-        @Primary
-        RedisTemplate<String, String> redisTemplate() {
-            return new InMemoryRedisTemplate();
-        }
-    }
 }

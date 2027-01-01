@@ -1,7 +1,7 @@
 import { test, expect } from './helpers/fixtures'
 import { runCleanup } from '../helpers/cleanup'
 import { bpmnXml, buildZip, marker, runId } from './helpers/stack'
-import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork } from './helpers/ui'
+import { confirmMessageBox, rowAcrossPages, uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-1（#121）：模板发布 / 编辑——未发布可改可删，发布后冻结。
@@ -34,7 +34,7 @@ test('未发布模板可改可删，发布后冻结', async ({ page, oracle }) =
       description: '栈测试删除用',
     })
 
-    await uiLoginExpectWork(page, admin)
+    await uiLoginByApiExpectWork(page, admin)
     await page.goto('/system/processSet/processTemplate')
     await expect(page.getByRole('heading', { name: '审批模板', level: 2 })).toBeVisible()
 

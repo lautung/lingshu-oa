@@ -36,10 +36,32 @@ export default defineConfig({
     assetsDir: 'static',
   },
   test: {
-    environment: 'jsdom',
     globals: true,
-    include: ['tests/unit/**/*.spec.{js,ts}'],
     setupFiles: ['tests/unit/setup.js'],
+    // #613 T10：默认项目改用 vmThreads，每个 worker 复用一个 jsdom（保持逐文件隔离），
+    // 把 155 次 jsdom 初始化约 40% 的受追踪时间压到个位数。auth-cookie.spec 需要重定义
+    // 不可配置的 window.location（vm 上下文下抛 Cannot redefine property），单独留在 forks 池。
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          environment: 'jsdom',
+          pool: 'vmThreads',
+          include: ['tests/unit/**/*.spec.{js,ts}'],
+          exclude: ['tests/unit/auth/auth-cookie.spec.js'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'unit-location',
+          environment: 'jsdom',
+          pool: 'forks',
+          include: ['tests/unit/auth/auth-cookie.spec.js'],
+        },
+      },
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text-summary', 'json-summary', 'html'],

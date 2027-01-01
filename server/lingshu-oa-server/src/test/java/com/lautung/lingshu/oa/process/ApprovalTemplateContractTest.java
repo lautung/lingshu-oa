@@ -33,16 +33,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.jdbc.Sql;
 
 import java.io.ByteArrayOutputStream;
@@ -74,11 +69,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import com.lautung.lingshu.oa.support.InMemoryRedisConfig;
+import org.springframework.context.annotation.Import;
 
 @SpringBootTest
 @ActiveProfiles("test")
-@TestPropertySource(properties = "lingshu.oa.process-definition-dir=target/test-process-definitions")
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
+@Import(InMemoryRedisConfig.class)
 public class ApprovalTemplateContractTest {
 
     private static final int 审批中 = 1;
@@ -1483,12 +1480,4 @@ LoginUserInfoHelper.removeUserId();
                 .forEach(definition -> repositoryService.deleteDeployment(definition.getDeploymentId(), true));
     }
 
-    @TestConfiguration
-    static class InMemoryRedisConfig {
-        @Bean
-        @Primary
-        public RedisTemplate<String, String> redisTemplate() {
-            return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
-        }
-    }
 }

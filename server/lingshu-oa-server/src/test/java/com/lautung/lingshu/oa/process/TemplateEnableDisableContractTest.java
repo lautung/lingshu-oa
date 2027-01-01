@@ -24,17 +24,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -56,6 +51,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.InMemoryRedisConfig;
+import org.springframework.context.annotation.Import;
 
 /**
  * 审批设计器 03/20（#568，ADR 0093）：模板启用、停用与发起资格。
@@ -67,8 +64,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@TestPropertySource(properties = "lingshu.oa.process-definition-dir=target/test-process-definitions")
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql", "/approver-contract-schema.sql"})
+@Import(InMemoryRedisConfig.class)
 class TemplateEnableDisableContractTest {
 
     private static final int 审批通过 = 2;
@@ -108,15 +105,6 @@ class TemplateEnableDisableContractTest {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
-
-    @TestConfiguration
-    static class InMemoryRedisConfig {
-        @Bean
-        @Primary
-        public RedisTemplate<String, String> redisTemplate() {
-            return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
-        }
-    }
 
     @AfterEach
     void clearEnableDisableState() {

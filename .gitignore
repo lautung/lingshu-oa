@@ -5,6 +5,12 @@ node_modules/
 node_modules
 unpackage/
 
+# Nx workspace-local cache / state / graph (#613)
+.nx/
+.bench/
+.cache/
+.ci-metrics/
+
 # Build output
 dist/
 target/

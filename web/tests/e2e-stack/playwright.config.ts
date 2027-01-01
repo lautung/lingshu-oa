@@ -1,15 +1,17 @@
 import { defineConfig } from '@playwright/test'
 
+import { stackOrigin } from './helpers/origin'
+
 /**
  * 真实栈功能套件（#121 §2）：指向 Compose 前端，真实 lingshu-oa-server / MySQL / Redis / MinIO。
  * 不启动 webServer——先按 docs/development/compose-demo.md 把栈跑起来再执行。
  *
  *     npm run test:e2e:stack
  *
- * 环境地址沿用 DEMO_ORIGIN（与 scripts/compose-demo-smoke.mjs 同一约定）。
+ * 环境地址沿用 DEMO_ORIGIN（经 stackOrigin() 读取，与 scripts/compose-demo-smoke.mjs 同一约定）。
  */
 
-const origin = (process.env.DEMO_ORIGIN || 'http://localhost:9530').replace(/\/$/, '')
+const origin = stackOrigin()
 
 export default defineConfig({
   testDir: '.',

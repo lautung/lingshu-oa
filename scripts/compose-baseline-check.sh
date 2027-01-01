@@ -17,8 +17,8 @@ trap 'exit 143' TERM
 # 主检出里才是 lingshu-oa-mysql-1。这里优先从当前项目的 compose 解析，解析不到再回落。
 DB_CONTAINER="${DB_CONTAINER:-$(docker compose ps -q mysql 2>/dev/null | head -1)}"
 DB_CONTAINER="${DB_CONTAINER:-lingshu-oa-mysql-1}"
-API="${API:-http://localhost:8800}"
-CLIENT="${CLIENT:-http://localhost:9530}"
+API="${API:-http://localhost:${SERVER_PORT:-8800}}"
+CLIENT="${CLIENT:-${DEMO_ORIGIN:-http://localhost:${CLIENT_PORT:-9530}}}"
 PASSWORD="${DEMO_PASSWORD:-111111}"
 
 pass=0

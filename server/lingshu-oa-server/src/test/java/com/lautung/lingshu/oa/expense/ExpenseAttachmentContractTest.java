@@ -8,18 +8,13 @@ import com.lautung.lingshu.oa.process.attachment.BusinessAttachmentAccessRegistr
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.support.ContractFixtures;
-import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -37,6 +32,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.AttachmentObjectStoreTestConfiguration;
+import org.springframework.context.annotation.Import;
 
 /**
  * #383 的附件业务键合同：{@code oa_attachment} 业务键分支的上传鉴权、完成即 {@code ATTACHED}
@@ -50,6 +47,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql", "/expense-contract-schema.sql"})
+@Import(AttachmentObjectStoreTestConfiguration.class)
 class ExpenseAttachmentContractTest {
 
     private static final String INVOICE_TYPE = ExpenseBusinessTypes.INVOICE_ATTACHMENT;
@@ -455,18 +453,4 @@ class ExpenseAttachmentContractTest {
         return JsonPath.read(loginBody, "$.data.token");
     }
 
-    @TestConfiguration
-    static class AttachmentObjectStoreTestConfiguration {
-        @Bean
-        @Primary
-        TestAttachmentObjectStore testAttachmentObjectStore() {
-            return new TestAttachmentObjectStore();
-        }
-
-        @Bean
-        @Primary
-        RedisTemplate<String, String> redisTemplate() {
-            return new InMemoryRedisTemplate();
-        }
-    }
 }

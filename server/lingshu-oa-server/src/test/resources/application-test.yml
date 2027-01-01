@@ -29,6 +29,8 @@ flowable:
 
 lingshu:
   oa:
+    # 合同测试共享的流程定义输出目录（#613 T11：原 33 个测试类各自的 @TestPropertySource 合并到这里）
+    process-definition-dir: target/test-process-definitions
     security:
       # #262：MockMvc 的 socket 对端是 127.0.0.1，合同测试用 X-Forwarded-For 区分来源；
       # 「对端不受信」的合同另起上下文覆盖该值（ClientAddressTrustContractTest 混入非法 CIDR）。

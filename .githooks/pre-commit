@@ -10,6 +10,11 @@ if [ ! -d "$repo_root/web/node_modules" ]; then
   exit 1
 fi
 
+if [ ! -d "$repo_root/node_modules" ]; then
+  printf 'ERROR: 缺少 %s/node_modules：先在仓库根 npm ci（Nx 工程依赖，ADR 0106）\n' "$repo_root" >&2
+  exit 1
+fi
+
 tmp_dir=""
 cleanup() {
   exit_code=$?
@@ -55,9 +60,16 @@ if [ -e "$tree/web/node_modules" ] || [ -L "$tree/web/node_modules" ]; then
 fi
 ln -s "$repo_root/web/node_modules" "$tree/web/node_modules"
 
+# 根 node_modules（Nx 工程依赖）同样链接进快照；NX_DAEMON=false 避免守护进程指向临时树。
+if [ -e "$tree/node_modules" ] || [ -L "$tree/node_modules" ]; then
+  rm -rf "$tree/node_modules"
+fi
+ln -s "$repo_root/node_modules" "$tree/node_modules"
+
 # check-legacy-terms 等脚本用 git ls-files 读取受控文件清单：子进程指向同一份 index 与临时工作树，
 # 既覆盖暂存新增/删除，也不污染真实仓库。
 CI=true \
+NX_DAEMON=false \
 GIT_DIR="$git_dir" \
 GIT_WORK_TREE="$tree" \
 GIT_INDEX_FILE="$index_copy" \

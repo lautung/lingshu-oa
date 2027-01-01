@@ -10,6 +10,8 @@ cd "$(dirname "$0")/../.."
 SNAP=perf/snapshot
 SLOW_LOG=${1:-slow.log}
 SKIP_BUILD=${SKIP_BUILD:-0}
+PROJECT_PREFIX=${COMPOSE_PROJECT_NAME:-lingshu-oa}
+API_URL=${API_URL:-http://localhost:${SERVER_PORT:-8800}}
 
 die() {
   printf 'ERROR: %s\n' "$*" >&2
@@ -60,16 +62,23 @@ docker compose version > /dev/null 2>&1 || die "docker compose 不可用"
 docker compose config -q || die "docker compose 配置无效"
 
 echo ">> down --volumes --remove-orphans"
-docker compose down --volumes --remove-orphans
+if [ "${STACK_EXTERNAL:-0}" = "1" ]; then
+  die "STACK_EXTERNAL=1：外部服务不可被测试重置（拒绝 down --volumes）"
+fi
+if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
+  node scripts/stack.mjs reset --purpose "${STACK_PURPOSE:-integration}" --volumes
+else
+  docker compose down --volumes --remove-orphans
+fi
 
 echo ">> 恢复卷"
-docker volume create lingshu-oa_process-definitions > /dev/null
-docker volume create lingshu-oa_minio-data > /dev/null
-docker run --rm -v lingshu-oa_process-definitions:/dst -v "$PWD/$SNAP":/src:ro nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
+docker volume create "${PROJECT_PREFIX}_process-definitions" > /dev/null
+docker volume create "${PROJECT_PREFIX}_minio-data" > /dev/null
+docker run --rm -v "${PROJECT_PREFIX}_process-definitions:/dst" -v "$PWD/$SNAP":/src:ro nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
   sh -c 'tar xzf /src/process-definitions.tgz -C /dst'
 # minio 以非 root 1001:0 运行（#535）：恢复的卷必须归 1001:0 所有，旧快照里的 root
-# 属主文件也要一起改掉，否则 MinIO 新容器写不进 lingshu-oa_minio-data。
-docker run --rm -v lingshu-oa_minio-data:/dst -v "$PWD/$SNAP":/src:ro nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
+# 属主文件也要一起改掉，否则 MinIO 新容器写不进 ${PROJECT_PREFIX}_minio-data。
+docker run --rm -v "${PROJECT_PREFIX}_minio-data:/dst" -v "$PWD/$SNAP":/src:ro nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
   sh -c 'tar xzf /src/minio-data.tgz -C /dst && chown -R 1001:0 /dst'
 
 echo ">> 起 mysql 并导入快照"
@@ -96,7 +105,7 @@ docker compose exec -T mysql sh -c \
 
 echo ">> 等待 /actuator/health UP"
 attempt=0
-until curl -sf http://localhost:8800/actuator/health | grep -q '"status":"UP"'; do
+until curl -sf "${API_URL}/actuator/health" | grep -q '"status":"UP"'; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 90 ]; then
     die "后端 /actuator/health 未在 180 秒内 UP"

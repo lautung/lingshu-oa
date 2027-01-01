@@ -7,7 +7,7 @@ import {
   fillDemoForm,
   openWorkList,
   submitStart,
-  uiLoginExpectWork,
+  uiLoginByApiExpectWork,
   uiLogout,
 } from './helpers/ui'
 
@@ -37,7 +37,7 @@ test('alice 发起后由其部门负责人（而非 BPMN assignee）审批', asy
     ])
 
     // alice 经真实 UI 发起（发起页模板卡片来自 findStartable）。
-    await uiLoginExpectWork(page, 'alice')
+    await uiLoginByApiExpectWork(page, 'alice')
     await openWorkList(page, '发起审批')
     await page.locator('.template-card', { hasText: templateName }).click()
     await expect(page.getByRole('heading', { name: templateName, level: 2 })).toBeVisible()
@@ -62,7 +62,7 @@ test('alice 发起后由其部门负责人（而非 BPMN assignee）审批', asy
 
     // 负责人经真实 UI 通过，流程收口（alice 仍持会话，先登出再换人）。
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'carol')
+    await uiLoginByApiExpectWork(page, 'carol')
     await clickWorkItem(page, reason)
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
     await page.getByRole('button', { name: '通过', exact: true }).click()

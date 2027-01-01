@@ -7,19 +7,14 @@ import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
-import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.lautung.lingshu.oa.support.QueryCountTestConfig;
 import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -47,6 +42,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.AttachmentObjectStoreTestConfiguration;
 
 /**
  * #384 的我的报销单合同：本人隔离、无部门拒绝、非草稿禁删、发票同单校验、服务端重算合计、
@@ -60,7 +56,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
-@Import(QueryCountTestConfig.class)
+@Import({QueryCountTestConfig.class, AttachmentObjectStoreTestConfiguration.class})
 class ExpenseClaimContractTest {
 
     @Autowired
@@ -826,18 +822,4 @@ class ExpenseClaimContractTest {
         return JsonPath.read(loginBody, "$.data.token");
     }
 
-    @TestConfiguration
-    static class AttachmentObjectStoreTestConfiguration {
-        @Bean
-        @Primary
-        TestAttachmentObjectStore testAttachmentObjectStore() {
-            return new TestAttachmentObjectStore();
-        }
-
-        @Bean
-        @Primary
-        RedisTemplate<String, String> redisTemplate() {
-            return new InMemoryRedisTemplate();
-        }
-    }
 }

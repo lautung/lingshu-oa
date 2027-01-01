@@ -5,7 +5,7 @@ import {
   expectWorkListLoaded,
   nextWorkListPage,
   openWorkList,
-  uiLoginExpectWork,
+  uiLoginByApiExpectWork,
   workListItems,
 } from './helpers/ui'
 
@@ -41,7 +41,7 @@ test('25 条真实数据翻页：末页不满、下一页禁用、越界为空',
   const beyond = await oracle.workList('bob', 'pending', pages + 1, 10)
   expect(beyond.records).toHaveLength(0)
 
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await openWorkList(page, '待处理')
   // 首轮扫描前等初始加载完成，翻页换等 find 响应（#169）：固定 sleep 在慢 runner
   // 上会扫到空页/提前翻页，漏掉第 1 页或跳过目标行。

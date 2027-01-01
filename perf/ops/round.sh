@@ -165,11 +165,11 @@ backup_override() {
     cp -- "$OVERRIDE" "$OVERRIDE_BACKUP" || die "备份 ${OVERRIDE} 失败"
   fi
   OVERRIDE_REPLACED=1
-  if ! cat > "$OVERRIDE" <<'YAML'
+  if ! cat > "$OVERRIDE" <<YAML
 services:
   lingshu-oa-server:
     environment:
-      S3_PUBLIC_ENDPOINT: http://host.docker.internal:9000
+      S3_PUBLIC_ENDPOINT: http://host.docker.internal:${S3_PORT:-9000}
 YAML
   then
     die "写入临时 ${OVERRIDE} 失败"
@@ -200,7 +200,7 @@ CLIENT_STOPPED=1
 perf/ops/observe.sh "$NAME" "$OBS" > "$R/observe-$NAME.log" 2>&1 &
 OBS_PID=$!
 docker run --rm -i -w /results -v "$PWD/$R:/results" grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 run \
-  -e PERF_BASE=http://host.docker.internal:8800 -e TIER="$TIER" \
+  -e PERF_BASE=http://host.docker.internal:${SERVER_PORT:-8800} -e TIER="$TIER" \
   -e SUMMARY_NAME="$NAME" - < "$SCRIPT" 2>&1 | tee "$R/$NAME.txt"
 wait "$OBS_PID" 2> /dev/null || true
 OBS_PID=""

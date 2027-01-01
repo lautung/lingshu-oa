@@ -1,7 +1,7 @@
 import { test, expect } from './helpers/fixtures'
 import { demoTemplate } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { clickWorkItem, decide, uiLoginExpectWork } from './helpers/ui'
+import { clickWorkItem, decide, uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P0-7（#121）：手机 390 视口完成「登录 → 待处理 → 详情 → 通过」。
@@ -15,7 +15,7 @@ test('手机视口完成登录到通过的全链路', async ({ page, oracle }) =
   const reason = marker('手机通过')
   const processId = await oracle.startApproval('alice', template, reason)
 
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await clickWorkItem(page, reason)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
   await decide(page, '通过')

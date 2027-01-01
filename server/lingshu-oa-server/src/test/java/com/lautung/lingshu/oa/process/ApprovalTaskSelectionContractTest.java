@@ -26,12 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -53,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.InMemoryRedisConfig;
 
 /**
  * 按任务 ID 定位与授权合同（#597）：同一人在一张审批上承担多个并行任务时，
@@ -64,7 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class)
+@Import({com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class, InMemoryRedisConfig.class})
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
 public class ApprovalTaskSelectionContractTest {
 
@@ -411,15 +408,6 @@ public class ApprovalTaskSelectionContractTest {
             zip.closeEntry();
         }
         return bytes.toByteArray();
-    }
-
-    @TestConfiguration
-    static class InMemoryRedisConfig {
-        @Bean
-        @Primary
-        public RedisTemplate<String, String> redisTemplate() {
-            return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
-        }
     }
 
     @AfterEach

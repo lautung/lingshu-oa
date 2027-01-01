@@ -5,7 +5,7 @@ import {
   fillDemoForm,
   openWorkList,
   submitStart,
-  uiLoginExpectWork,
+  uiLoginByApiExpectWork,
   uploadStartAttachment,
 } from './helpers/ui'
 
@@ -18,7 +18,7 @@ test('alice 发起含附件的审批并出现在已发起', async ({ page, oracl
   const template = await demoTemplate(oracle)
   const reason = marker('发起含附件')
 
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await openWorkList(page, '发起审批')
   await page.locator('.template-card', { hasText: template.name }).click()
   await expect(page.getByRole('heading', { name: template.name, level: 2 })).toBeVisible()

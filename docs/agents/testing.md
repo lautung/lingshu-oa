@@ -18,14 +18,25 @@
 
 仓库：
 
-- `./scripts/verify.sh`：客户端 `npm run verify` + 服务端 `mvn -pl lingshu-oa-server -am test`。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`。
+- 统一入口（#613，ADR 0106）：根目录用固定版本 Nx（`nx@24.2.1`）编排五个逻辑项目（server/web/tooling/integration/perf）的原生命令；根 `package.json` 的 `engines.node`、`.nvmrc`、`web/package.json` 与 CI 统一为 Node `22.24.0`，根目录 `npm ci` 安装工程依赖（`web/package.json` + `web/package-lock.json` 仍独立维护）。Make 保留熟悉目标并委托 Nx：
+  - `make check`：快速反馈，按改动路径选择受影响项目/任务（`scripts/check.mjs`；基准缺失、浅历史、检测失败或无法分类时回退全量 `verify`）
+  - `make verify`：完整提交门禁，由 Nx 并行调度 `web:verify` 与 `server:verify`（服务端 `mvn -B -ntp verify`，与 CI 同口径）。`NX_PARALLEL`（默认 3）与 `VERIFY_SERIAL=1` 控制跨项目并发上限；`VERIFY_FAIL_FAST=1` 任一任务失败即停（`--nxBail`），默认跑完汇总失败；`VERIFY_VERBOSE=1` 输出完整日志（默认 Nx `summary`：成功折叠、失败给出尾部与完整日志路径）；`VERIFY_NATIVE=1 ./scripts/verify.sh` 回退到无 Nx 的串行原生命令；`make verify-fresh` 绕过 Nx 任务缓存强制重跑（保留依赖下载缓存）
+  - `make bootstrap`（`node scripts/bootstrap.mjs [--check]`）：首次初始化检查 Node、根/Web 依赖、Maven 与浏览器，未变化时跳过；`make dev-server` / `make dev` 已自动按需 bootstrap（跳过浏览器）并只在源码比 jar 新时增量 `package`
+  - `make test` / `make smoke` / `make build` / `make clean` / `make clean-cache` / `make rebuild`
+  - `make regression`：完整真栈回归（干净起栈 + 接口 + 功能 + 静态兼容矩阵，不跑性能/安全）
+  - `make release-build`：本地生成 jar 与 dist，不推送镜像、不创建 Release
+  - `make benchmark` / `make benchmark-cold`：性能基准计时（`node scripts/bench.mjs list` 查看 B01–B13）
+  - 原生入口仍可独立使用（排障/回退）：`npm --prefix web run …`、`mvn -f server/pom.xml …`、`VERIFY_NATIVE=1 ./scripts/verify.sh`、`./scripts/test-round.sh …`；`make`/`verify.sh` 默认路径与 `scripts/check.mjs` 需要根 `node_modules/.bin/nx`（`npm ci`）。Nx 任务缓存默认关闭，仅白名单内的确定性任务（前端 lint/typecheck/format-check/test-unit/build 与 tooling 纯静态检查/离线自测）开启；Maven/Spring、浏览器、真栈、性能与发布任务永不复用结果（ADR 0107）。`make verify-fresh` 或 `--skip-nx-cache` 强制重跑；`make clean-cache` 只清本工作区 `.nx/cache`。新 worktree 用 `./scripts/worktree-add.sh` 创建，同时准备根与 web 依赖，`.nx/` 缓存与构建报告按工作树隔离。
+- `./scripts/verify.sh`：默认经 Nx 并行跑 `web:verify` + `server:verify`（需要根 `node_modules/.bin/nx`，即先 `npm ci`；`VERIFY_NATIVE=1` 回退原串行原生命令 `npm --prefix web run verify` + `mvn -B -pl lingshu-oa-server -am test`）。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`（同时要求根与 `web/` 的 `node_modules` 已安装）。
 - `./scripts/test-round.sh all`：五类测试一键复跑（按类子命令见 `--help`；方案与证据在 `docs/testing/`）。常态化拓扑见 ADR 0030：PR 轻量，push dev/main 跑栈回归（ADR 0083），每周跑安全，性能只在本地。
 - `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 重置考勤测试数据 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。`api` / `functional` phase 起跑前会清理测试产生的考勤请假/加班/打卡/发放流水与一次性测试账号，保留演示种子；考勤用例本身也按轮创建一次性用户（`tests/helpers/attendance-fixture.ts`），不消耗 alice 的当月空闲工作日。
 - `./scripts/test-round.sh compat-static`：只跑静态兼容矩阵（`build:prod` + `vite preview`，不依赖后端/数据库）；`COMPAT_PROJECTS` 可只跑指定 project（CI 按 Chromium/WebKit 拆分）。
 - 回归脚本的组合流程（`clean` / `ci-stack` / `all` / `fast`）整轮只构建一次镜像，后续 phase 复用；`SKIP_BUILD=1` 让脚本只 `up --no-build`（镜像由外部构建，如 CI 的 Buildx 阶段），`API_ROUNDS` 控制接口套件轮数（默认 2，CI 用 1）。
+- 栈隔离与健康复用（#613 T08）：测试轮默认经 `scripts/stack.mjs` 使用按 worktree/用途隔离的栈（`lingshu-it-*` / `STACK_PURPOSE=regression` 的 `lingshu-reg-*`，独立端口段与子网，状态 `.cache/stack/<purpose>.json`），开发栈数据卷不会被清；`stack.mjs ensure` 在容器健康且 compose 配置哈希匹配时复用（`stack reused`），失健或配置变化才 `compose up --wait`，失败/超时打印容器状态与日志尾部；`stack.mjs health [--origin]` 以 `/dev-api/actuator/health` UP + 首页 200 为就绪口径（带超时与诊断）；`STACK_EXTERNAL=1` 指向已有外部服务且不可被重置；`make regression` 以 `STACK_PURPOSE=regression` 运行。
 
 服务端（`server/`）：
 
+- 共享测试配置（#613 T11）：纯 Redis 替身用 `com.lautung.lingshu.oa.support.InMemoryRedisConfig`（`@Import` 引入，不要在测试类里各写一份内部类），附件 + Redis 用 `AttachmentObjectStoreTestConfiguration`；`lingshu.oa.process-definition-dir=target/test-process-definitions` 已放进 `application-test.yml`，新用例不要重复 `@TestPropertySource`。相同上下文注解的测试类会复用同一个 Spring 上下文（全量套件上下文启动从 116 次降到 92 次）；带自定义 `@SpringBootTest(properties = ...)` 数据库 URL 或专属内部配置的类仍独立。
 - `mvn -pl lingshu-oa-server -am test`：合同测试用 H2 + 内存 Redis，不需要本地 MySQL/Redis；纯单测随域模块，`@SpringBootTest` 集中在 `lingshu-oa-server`，`-am` 会带上全部上游模块的测试（全量等价于父目录 `mvn test`）。
 - 改过 `src/test/resources` 后先 `mvn clean test`：Maven 不会清理 `target/test-classes` 里已删除的资源，旧配置会继续生效。
 - 单次运行会刷出数十 KB 结构化日志：重定向到文件后 `grep "Tests run:"` 看汇总；不要加 `-q`（会吞掉 surefire 汇总）。
@@ -60,7 +71,7 @@
 
 - 默认 `npm run test:e2e` 起 9530 的 Vite dev server；设置 `E2E_BASE_URL` 时指向已构建客户端并跳过 dev server（兼容性矩阵，见 `docs/testing/plan/compatibility-matrix.md`）。
 - 验证未提交的本地改动时，Compose 客户端占着 9530，dev server 的 `strictPort` 起不来：先 `docker compose stop client`，跑完 `docker compose start client` 恢复；跑栈上的已构建产物才走 `E2E_BASE_URL`。
-- 种会话 cookie 一律用 `tests/e2e/helpers/base-url.ts` 的 `e2eCookieURL()`（它是 `E2E_BASE_URL` 的唯一解读者）。硬编码 `domain` 会让 `localhost` 与 `127.0.0.1` 两种入口表现不一致，失败点还会落在与该用例无关的断言上。
+- mock e2e 套件种会话 cookie 一律用 `tests/e2e/helpers/base-url.ts` 的 `e2eCookieURL()`（它是 `E2E_BASE_URL` 的唯一解读者）；真栈 e2e-stack 以 `tests/e2e-stack/helpers/origin.ts` 的 `stackOrigin()`（读 `DEMO_ORIGIN`）为唯一来源解读者，config/spec/helper 不重复拼来源。硬编码 `domain` 会让 `localhost` 与 `127.0.0.1` 两种入口表现不一致，失败点还会落在与该用例无关的断言上。
 - **测试侧的「今天」只走 `tests/helpers/business-date.ts`（#406）**：`businessToday()` / `businessDayText(offset)` / `businessMonth()` 按业务时区 `Asia/Shanghai` 计算，与服务端容器 `TZ`、DB 会话时区、ADR 0031 同源。不要用 `new Date()` 配 `getFullYear/getMonth/getDate`（跟随 CI runner 的 UTC，业务日 00:00–08:00 与服务端差一天），也不要用 `toISOString().slice(0, 10)`（那是 UTC 日期，同一窗口是业务日的昨天）。`check:test-tooling` 扫 `tests/**` 拦这两种写法，只白名单该模块与 `tests/unit/config/monitor-data.spec.js`（后者断言固定 epoch 的本地墙钟展示串，属显示契约）。
 - **产品侧的「今天」只走 `src/config/business-date.ts`（#409，ADR 0082）**：`businessToday()` / `businessMonth()` / `businessNowLocal()` 同样按 `Asia/Shanghai` 投影，与服务端 `LocalDate.now()`/`LocalDateTime.now()` 同源。浏览器在 UTC 时业务日 00:00–08:00 两侧会与服务端差一天：人事「待入职」标签与统计卡数字相反、报销预填发生日期直接 201、预约取消按钮与开始时间校验方向反了。`check:test-tooling` 现在**同时扫 `web/src`**（日期分量与时刻分量都拦）；`src` 侧白名单只有三处显示契约——`src/work/workbench.ts`（页头「11 月 3 日 周二」）、`src/config/monitor-data.ts`（慢 SQL 时间戳）、`src/config/user-export.ts`（导出文件名时间戳）。打卡页的秒级钟面走 `businessClock()` 而不是白名单：打卡时刻以服务端为准，钟面必须与之同源。它们展示用户本机墙钟、不是业务日推导，**逐文件**白名单，**不是先例**：新增文件照写本地时区推日期会被拦下。
   复现分叉窗口不必等 UTC 16:00：CI runner 口径下分叉窗口只占 8 小时/天（UTC 16:00–24:00）；`TZ=Etc/GMT+12`（UTC−12）把「本地日落后业务日」拉到 20 小时/天（只在 UTC 12:00–16:00 重合），任意时刻大概率直接复现。`TZ=UTC` / `TZ=Asia/Shanghai` / `TZ=Etc/GMT+12` 三档都要绿：单测里不许按时区跳过断言，否则最容易暴露缺陷的那一档反而空转。门禁按整段文本匹配（不逐行），Prettier 折行后的 `.toISOString()` / `.slice(0, 10)` 同样拦下。
@@ -74,6 +85,7 @@
 
 - e2e helper 等**确认态正信号**——持久化完成后才出现的 UI 状态（如上传行内出现「删除」按钮与文件大小），不等上传开始时乐观渲染的名字；等错信号时守卫会静默拒绝，失败点落在后续无关断言上（#192）。
 - project：`desktop-chromium` / `mobile-chromium` / `desktop-webkit` / `mobile-webkit` 全量；`desktop-1440-chromium` 只跑 `compatibility-pages.spec.ts`。CI 门禁只跑 Chromium 两档，也只装 chromium（ADR 0070）。
+- 冒烟入口与并发（#613 T13）：`E2E_PREVIEW=1` 时 Playwright 的 webServer 改用 `npm run preview -- --host 127.0.0.1 --port 9530`（需先 `npm run build:prod:vite`），CI 在 Nx `web:build` 之后用预览跑 Chromium 两档，省去 dev server 按需转换；`PLAYWRIGHT_WORKERS` 显式控制并发（CI=3，本地不设走默认）。真栈 e2e-stack 保持 `workers: 1` 与 `fullyParallel: false`（真实 API、共享数据与重置顺序不可并发）；其 `uiLoginByApiExpectWork` 走真实登录接口 + 会话 cookie 跳过登录表单填写：60 个用例的 82 处表单登录中 79 处改用该 helper，保留 3 处表单登录与 5 处显式 `uiLogin` 断言（登录 UI 与落点仍由 `p0-1-auth` / `p1-9-workbench` 单独覆盖）。
 - **报告路径按 Playwright config 所在目录解析**：`tests/e2e-stack/` 与 `tests/security/` 的 JSON/JUnit 落在各自 `test-results/` 下，接口与 mock 套件在客户端根 `test-results/`。每次运行会清空自己的 outputDir，手工连着跑多套时先归档再跑下一套（`scripts/test-round.sh` 已内置归档顺序）。
 - **间歇用差异定性，不悬置**：套件内红、隔离单跑绿 ⇒ 顺序/并发依赖，直接进取证；套件内同用例两连红即停按「间歇」处理。「留观」必须带触发条件（再复现即根因）——#169 轮留观的 p0-3 附件竞态拖到 #192 轮才根因，多烧两轮套件。
 - **失败取证**：先看用例目录下的 `error-context.md`（页面快照 + 错误）；更深证据解 `test-results/<用例>/trace.zip`——`*-trace.network` 查请求是否发出与响应体、`*.trace` 查 console/pageError、`screencast/` 按文件名 epoch-ms 挑点击前后帧看 toast/校验错误。隔离复跑会覆盖 retain-on-failure 留下的 trace，取证前先拷走。
@@ -135,7 +147,11 @@
 ## CI 门禁
 
 - PR 一律 draft 创建：draft 期间的推送不触发 CI，`ready_for_review` 与转正后的 `synchronize` 才跑（ADR 0070）。本地 `verify.sh` 仍是提交前门禁。
-- PR job 内容：backend 跑一次 `mvn -B -ntp verify`（测试 + 聚合覆盖率 + boot jar 全在一条生命周期里）；frontend 在官方 Playwright 容器（`mcr.microsoft.com/playwright:v1.65.1-noble`）里跑 `verify:ci` + Chromium 两档 mock e2e + `build:prod`，不再单独装浏览器。镜像不在 PR 构建，push dev/main 由 Regression 构建（ADR 0070、0077、0083）。
+- PR job 内容（#613 T14）：backend 安装根依赖后用 `npx nx run server:verify`（等价 `mvn -B -ntp verify`：测试 + 聚合覆盖率 + boot jar 一条生命周期）；frontend 在官方 Playwright 容器里 `npx nx run web:verify-ci`（verify-static + 覆盖率单测）+ `npx nx run web:build`（复用同一 typecheck 任务结果 + 纯 vite 构建）+ Chromium 两档 mock e2e（`E2E_PREVIEW=1` 复用构建产物、`PLAYWRIGHT_WORKERS` 可调），不再单独装浏览器。镜像不在 PR 构建，push dev/main 由 Regression 构建（ADR 0070、0077、0083、0108）。原生命令（`npm run verify:ci`、`mvn verify`）保留为回退。
+- 手动入口（#613 T14）：`gh workflow run ci.yml -f mode=<affected|full|fresh|regression|benchmark>`，只接受枚举、不接受任意命令；`full`/`fresh` 复用 backend/frontend（`fresh` 绕过 Nx 任务缓存），其余运行对应手动 job（`scripts/check.mjs --base origin/dev` / `test-round.sh ci-stack` / `bench.mjs run B10`）。不替代受保护门禁。所有 workflow 由 `check:ci-workflows`（`scripts/ci-workflow-selftest.mjs`）静态守卫必需检查名、draft/文档/fail-closed、枚举、固定 SHA、权限与缓存边界。
+- Job Summary（#613 T14，Q41）：`scripts/ci-run.mjs` 记录各阶段耗时，`scripts/ci-summary.mjs` 在 `if: always()` 步骤输出基准/运行链接、affected 观察、阶段耗时与 Runner 累计、缓存与工具版本、前后端覆盖率；失败也会输出。
+- affected 观察（#613 T15）：`changes` job 以 `fetch-depth: 0` 运行 `scripts/ci-affected.mjs`（PR 取目标分支共同祖先；push 取上次同分支成功 CI 提交，不可得回退 `event.before`；首次/浅历史/基准缺失/检测失败/无法分类回退全量），结果只进 Job Summary，**不进入任何 `if:` 也不缩小门禁**。切换为按 affected 缩范围须先取得无漏检对照证据并单独评审（ADR 0108）。
+- 缓存与信任边界（#613 T14）：根 `package-lock.json` 与 `web/package-lock.json` 分别配置 npm 缓存（backend 只根锁，frontend 两锁，regression/security web 锁），Maven 缓存绑定 server POM，Playwright/ZAP/Buildx 缓存沿用既有键与 scope；Nx 任务缓存只在工作区本地，CI 不上传也不跨运行恢复，防止不可信 PR 注入。
 - 覆盖率与单测同一轮：`verify:ci` 末位是 `test:unit:coverage`，CI 的 summary 与 artifact 读这一轮的 `coverage/coverage-summary.json`，不再单独跑 `npm run coverage`。
 - `@playwright/test` 必须是精确版本，且与所有 workflow 里 `mcr.microsoft.com/playwright:v<X>-` 的 `<X>` 完全一致；`check:test-tooling` 遍历 `.github/workflows/*` 校验，零引用也算漂移（#315）。升级时三处 workflow 的 tag 要一起改。
 - Node 版本三处必须一致：`web/package.json` 的 `engines.node`、各 workflow 的 `node-version`、`web/Dockerfile` 的 `FROM node:<major>.<minor>`（Dockerfile 只比到 minor，官方镜像不发带 patch 的 tag）。没有 `engine-strict` 时 npm 只发 `EBADENGINE` 警告，所以「只改一处」会静默分叉并在 #326 那样照样全绿；`check:test-tooling` 拦这一条，自测注入点在 `scripts/self-test-checks.mjs`。当前基线是 Node 22.24.0；`jsdom@31` / `vitest@5` / `chokidar@6` 等依赖的 `engines` 下限是 `^22.22.2`，低于它会刷 `EBADENGINE`，所以升依赖前先确认基线够高。
@@ -155,7 +171,8 @@
 ## 主栈回归
 
 - `.github/workflows/regression.yml` 拆成三个并行 job（ADR 0077）：`stack-e2e`（Buildx 构建镜像 → `SKIP_BUILD=1 API_ROUNDS=1 ./scripts/test-round.sh ci-stack`）、`compat-chromium`（Playwright 容器 + `compat-static`，Chromium 三档）、`compat-webkit`（同左，WebKit 两档）。墙钟由 `stack-e2e` 决定。
-- `stack-e2e` 用 `docker/build-push-action` 构建并 `load` 镜像，tag 由 `COMPOSE_PROJECT_NAME=regression` 派生成 `<项目名>-<服务名>`；脚本内 `SKIP_BUILD=1` 走 `--no-build`，镜像缺失时直接报错，不会悄悄回退成源码构建。
+- `stack-e2e` 用 `docker/bake-action` + `docker-bake.hcl` 并行构建 server/web 镜像并 `load`（#613 T16：串行构建实测 backend 158s、web 31s，并行后 web 被 backend 覆盖；两个目标各自保留 `type=gha` 缓存 scope=server/web，POM/锁文件不变时依赖层命中）；tag 由 `COMPOSE_PROJECT_NAME=regression` 派生成 `<项目名>-<服务名>`；脚本内 `SKIP_BUILD=1` 走 `--no-build`，镜像缺失时直接报错，不会悄悄回退成源码构建。源码构建路径（`docker compose build` / Dockerfile）保持不变。
+- 兼容任务策略（#613 T16 评估）：两种 compat job 各自 `npm ci` + `compat-static`（内部 `build:prod`：typecheck + vite build，约 10–15s）并跑静态兼容矩阵。曾比较「shared dist artifact」方案：需新增构建 job（npm ci+build+上传约 20s）且让两个 compat job 依赖它，省下的是两个 job 各约 10–15s 构建，Runner 净收益接近 0、wall 无改善且增加失败面（缺 dist 静默空跑），故保留各 job 自行构建；若未来 compat 测试时长缩短到构建占比显著，再重评。
 - `.github/workflows/regression.yml` 用 `concurrency: regression-${{ github.ref }}` + `cancel-in-progress: true`：同一分支（dev 或 main）的后续 push 会取消正在跑的前一个 Regression，状态是 `cancelled`，不是失败。
 - 合并 PR 后若同一分支紧接着又有合并：先等 merge commit 的 CI + Regression 绿，或事后对 merge SHA `gh run rerun <run-id>`；若接受后续 run 覆盖，在票/PR 里写清被取消的 run 与覆盖它的 run。
 

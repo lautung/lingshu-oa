@@ -1,7 +1,12 @@
 import { expect, test } from './helpers/fixtures'
 import { demoTemplate } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { expectWorkItemVisible, openWorkList, uiLoginExpectWork, workListItems } from './helpers/ui'
+import {
+  expectWorkItemVisible,
+  openWorkList,
+  uiLoginByApiExpectWork,
+  workListItems,
+} from './helpers/ui'
 
 /**
  * 回归守卫（#169）：办事列表首轮扫描必须等初始加载完成。
@@ -36,7 +41,7 @@ test('慢列表加载下首轮扫描仍能找到目标行', async ({ page, oracl
   const processId = await oracle.startApproval('alice', template, reason)
   await oracle.approve('bob', processId, 1)
 
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await openWorkList(page, '已处理')
   await findHeld
   await expect(workListItems(page)).toHaveCount(0)

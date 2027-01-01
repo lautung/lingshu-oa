@@ -377,6 +377,30 @@ const cases = [
     expectPattern: /node-version 不一致/,
   },
   {
+    // #613 T02：.nvmrc 与 engines 分叉会让本地 Nx 跑在另一版 Node 上。
+    name: 'Node 版本一致性 · .nvmrc',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: '.nvmrc',
+    mutate: (text) => {
+      const next = text.replace(/22\.24\.0/, '22.20.0')
+      return next === text ? null : next
+    },
+    redMessage: '.nvmrc 改掉后仍然通过',
+    expectPattern: /\.nvmrc/,
+  },
+  {
+    // 根 package.json 的 engines 与 web 侧分叉同样要拦。
+    name: 'Node 版本一致性 · 根 package.json engines',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'package.json',
+    mutate: (text) => {
+      const next = text.replace(/("node":\s*)"\^?22\.24\.0"/, '$1"^22.20.0"')
+      return next === text ? null : next
+    },
+    redMessage: '根 package.json engines 改掉后仍然通过',
+    expectPattern: /package\.json engines/,
+  },
+  {
     // 防呆：某个用 setup-node 的 workflow 漏写 node-version 时必须报漂移，
     // 而不是被别处的引用掩盖、静默通过。删掉 regression.yml 里全部 3 处即可。
     name: 'Node 版本一致性 · node-version 全部缺失',

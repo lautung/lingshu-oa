@@ -1,6 +1,6 @@
 import { test, expect } from './helpers/fixtures'
 import { poll } from './helpers/oracle'
-import { uiLoginExpectWork } from './helpers/ui'
+import { uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-14（#242，ADR 0060）：定时任务页的真实栈验收。
@@ -15,7 +15,7 @@ import { uiLoginExpectWork } from './helpers/ui'
 const DEMO_JOB = '演示：示例日志任务'
 
 test('授予后定时任务页打开并渲染启动登记的任务行', async ({ page }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/job')
   await expect(page).toHaveURL(/\/monitor\/job$/)
@@ -37,7 +37,7 @@ test('授予后定时任务页打开并渲染启动登记的任务行', async ({
 })
 
 test('disabled 的 demo 任务手动执行一次后记录出现在抽屉', async ({ page, oracle }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/job')
   const demoRow = page.locator('.el-table__row', { hasText: DEMO_JOB })
@@ -83,7 +83,7 @@ test('disabled 的 demo 任务手动执行一次后记录出现在抽屉', async
 })
 
 test('编辑弹窗：非法 cron 吃服务端 201 文案，合法保存后行上刷新', async ({ page, oracle }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/job')
   const demoRow = page.locator('.el-table__row', { hasText: DEMO_JOB })
@@ -135,7 +135,7 @@ test('编辑弹窗：非法 cron 吃服务端 201 文案，合法保存后行上
 })
 
 test('没有监控授予的 user 直达定时任务页回落工作台', async ({ page }) => {
-  await uiLoginExpectWork(page, 'user')
+  await uiLoginByApiExpectWork(page, 'user')
 
   await page.goto('/monitor/job')
   await expect(page).toHaveURL(/\/workbench$/)

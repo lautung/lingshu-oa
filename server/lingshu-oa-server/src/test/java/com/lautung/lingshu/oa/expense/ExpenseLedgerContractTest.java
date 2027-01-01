@@ -7,18 +7,13 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.ContractFixtures;
-import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimVo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -40,6 +35,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.AttachmentObjectStoreTestConfiguration;
+import org.springframework.context.annotation.Import;
 
 /**
  * #386 的报销台账/统计/付款登记合同：五档 {@code DataScope} 覆盖台账列表、后台详情、统计与
@@ -53,6 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
+@Import(AttachmentObjectStoreTestConfiguration.class)
 class ExpenseLedgerContractTest {
 
     @Autowired
@@ -693,18 +691,4 @@ class ExpenseLedgerContractTest {
         return token;
     }
 
-    @TestConfiguration
-    static class AttachmentObjectStoreTestConfiguration {
-        @Bean
-        @Primary
-        TestAttachmentObjectStore testAttachmentObjectStore() {
-            return new TestAttachmentObjectStore();
-        }
-
-        @Bean
-        @Primary
-        RedisTemplate<String, String> redisTemplate() {
-            return new InMemoryRedisTemplate();
-        }
-    }
 }

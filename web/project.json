@@ -1,0 +1,108 @@
+{
+  "$schema": "../node_modules/nx/schemas/project-schema.json",
+  "name": "web",
+  "targets": {
+    "dev": {
+      "executor": "nx:run-commands",
+      "continuous": true,
+      "options": {
+        "command": "npm run dev",
+        "cwd": "web"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["webSource"],
+      "options": {
+        "command": "npm run lint",
+        "cwd": "web"
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["webSource"],
+      "options": {
+        "command": "npm run typecheck",
+        "cwd": "web"
+      }
+    },
+    "format-check": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "webSource",
+        "{workspaceRoot}/scripts/**/*",
+        "{workspaceRoot}/.github/workflows/**/*"
+      ],
+      "options": {
+        "command": "npm run format:check",
+        "cwd": "web"
+      }
+    },
+    "verify-static": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "lint",
+        "typecheck",
+        "format-check",
+        {
+          "projects": ["tooling"],
+          "target": "checks"
+        }
+      ]
+    },
+    "test-unit": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["webSource", { "env": "TZ" }],
+      "outputs": [],
+      "options": {
+        "command": "npm run test:unit",
+        "cwd": "web"
+      }
+    },
+    "test-unit-coverage": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run test:unit:coverage",
+        "cwd": "web"
+      },
+      "outputs": ["{projectRoot}/coverage"]
+    },
+    "test-tz": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run test:unit:tz",
+        "cwd": "web"
+      }
+    },
+    "verify": {
+      "executor": "nx:noop",
+      "dependsOn": ["verify-static", "test-unit"]
+    },
+    "verify-ci": {
+      "executor": "nx:noop",
+      "dependsOn": ["verify-static", "test-unit-coverage"]
+    },
+    "build": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["typecheck"],
+      "cache": true,
+      "inputs": ["webSource", { "env": "NODE_ENV" }],
+      "outputs": ["{projectRoot}/dist"],
+      "options": {
+        "command": "npm run build:prod:vite",
+        "cwd": "web"
+      }
+    },
+    "smoke": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npx playwright test --project=desktop-chromium --project=mobile-chromium",
+        "cwd": "web"
+      }
+    }
+  }
+}

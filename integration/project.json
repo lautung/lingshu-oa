@@ -1,0 +1,56 @@
+{
+  "$schema": "../node_modules/nx/schemas/project-schema.json",
+  "name": "integration",
+  "targets": {
+    "stack-up": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "docker compose up -d --build --wait",
+        "cwd": "."
+      }
+    },
+    "smoke": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["stack-up"],
+      "options": {
+        "command": "node scripts/compose-demo-smoke.mjs",
+        "cwd": "."
+      }
+    },
+    "baseline-check": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "./scripts/compose-baseline-check.sh",
+        "cwd": "."
+      }
+    },
+    "config-check": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "docker compose -f compose.yaml config -q",
+        "cwd": "."
+      }
+    },
+    "fast": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "./scripts/test-round.sh fast",
+        "cwd": "."
+      }
+    },
+    "ci-stack": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "./scripts/test-round.sh ci-stack",
+        "cwd": "."
+      }
+    },
+    "compat-static": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "./scripts/test-round.sh compat-static",
+        "cwd": "."
+      }
+    }
+  }
+}

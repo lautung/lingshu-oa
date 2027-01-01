@@ -15,6 +15,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,6 +48,36 @@ function createSandbox() {
   mkdirSync(join(root, 'server'), { recursive: true })
   mkdirSync(join(root, 'web'), { recursive: true })
   copyFileSync(join(repoRoot, 'Makefile'), join(root, 'Makefile'))
+
+  // #613 T04：Make 目标委托 Nx 原生命令；sandbox 里放 nx 与 verify.sh 桩记录调用参数。
+  mkdirSync(join(root, 'node_modules', '.bin'), { recursive: true })
+  writeExecutable(
+    join(root, 'node_modules', '.bin', 'nx'),
+    `#!/usr/bin/env bash
+printf 'nx %s\\n' "$*" >> "$STUB_LOG"
+printf 'NX_SKIP_NX_CACHE=%s\\n' "\${NX_SKIP_NX_CACHE:-}" >> "$STUB_LOG"
+exit "\${NX_STUB_EXIT:-0}"
+`,
+  )
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  copyFileSync(join(repoRoot, 'scripts/clean.mjs'), join(root, 'scripts/clean.mjs'))
+  copyFileSync(join(repoRoot, 'scripts/bootstrap.mjs'), join(root, 'scripts/bootstrap.mjs'))
+  copyFileSync(join(repoRoot, 'scripts/dev-server.mjs'), join(root, 'scripts/dev-server.mjs'))
+  writeExecutable(
+    join(root, 'scripts/verify.sh'),
+    `#!/usr/bin/env bash
+printf 'verify NX_SKIP_NX_CACHE=%s VERIFY_NATIVE=%s\\n' "\${NX_SKIP_NX_CACHE:-}" "\${VERIFY_NATIVE:-}" >> "$STUB_LOG"
+exit "\${VERIFY_EXIT:-0}"
+`,
+  )
+  writeExecutable(
+    join(root, 'scripts/check.mjs'),
+    `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs'
+appendFileSync(process.env.STUB_LOG, 'check ' + process.argv.slice(2).join(' ') + '\\n')
+process.exit(Number(process.env.CHECK_EXIT || 0))
+`,
+  )
 
   // stub mvn：模拟后端 install；MVN_EXIT 非零时直接失败
   writeExecutable(
@@ -110,6 +141,12 @@ function cleanEnv(sandbox, extraEnv = {}) {
     'JAVA_EXIT',
     'NPM_SLEEP',
     'NPM_EXIT',
+    'NX_STUB_EXIT',
+    'NX_SKIP_NX_CACHE',
+    'VERIFY_EXIT',
+    'VERIFY_NATIVE',
+    'CHECK_EXIT',
+    'DEV_SERVER_SKIP_BOOTSTRAP',
   ]) {
     delete env[key]
   }
@@ -119,6 +156,7 @@ function cleanEnv(sandbox, extraEnv = {}) {
     TMPDIR: sandbox.tmpDir,
     STUB_LOG: sandbox.logFile,
     STUB_PIDS: sandbox.pidsDir,
+    DEV_SERVER_SKIP_BOOTSTRAP: '1',
     ...extraEnv,
   }
 }
@@ -126,6 +164,12 @@ function cleanEnv(sandbox, extraEnv = {}) {
 function isAlive(pid) {
   try {
     process.kill(pid, 0)
+    // Linux 容器里孤儿进程若暂未被 PID 1 回收会以 zombie 形态通过 kill(0)；/proc 状态 Z 视为已退出。
+    if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]
+      if (state === 'Z' || state === 'X') return false
+    }
     return true
   } catch {
     return false
@@ -160,6 +204,182 @@ function runMakeDev(sandbox, extraEnv = {}, timeout = 8000) {
     stderr: result.stderr ?? '',
     durationMs: Date.now() - started,
     log: readFileSync(sandbox.logFile, 'utf8'),
+  }
+}
+
+function runMake(sandbox, target, extraEnv = {}, timeout = 8000) {
+  writeFile(sandbox.logFile, '')
+  const result = spawnSync('make', ['-f', 'Makefile', target], {
+    cwd: sandbox.root,
+    env: cleanEnv(sandbox, extraEnv),
+    encoding: 'utf8',
+    timeout,
+  })
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    log: readFileSync(sandbox.logFile, 'utf8'),
+  }
+}
+
+function createVerifySandbox() {
+  const root = mkdtempSync(join(tmpdir(), 'verify-selftest-'))
+  const binDir = join(root, 'bin')
+  const tmpDir = join(root, 'tmp')
+  mkdirSync(binDir, { recursive: true })
+  mkdirSync(tmpDir, { recursive: true })
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  mkdirSync(join(root, 'web'), { recursive: true })
+  copyFileSync(join(repoRoot, 'scripts/verify.sh'), join(root, 'scripts/verify.sh'))
+  chmodSync(join(root, 'scripts/verify.sh'), 0o755)
+  const logFile = join(root, 'verify-stub.log')
+  const pidFile = join(root, 'nx-sleep.pid')
+  writeExecutable(
+    join(root, 'node_modules', '.bin', 'nx'),
+    `#!/usr/bin/env bash
+printf 'nx %s\\n' "$*" >> "$VERIFY_STUB_LOG"
+printf 'NX_SKIP_NX_CACHE=%s\\n' "\${NX_SKIP_NX_CACHE:-}" >> "$VERIFY_STUB_LOG"
+if [ "\${NX_STUB_SLEEP:-0}" = "1" ]; then
+  sleep 30 &
+  child=$!
+  printf '%s\\n' "$child" > "$NX_STUB_PID_FILE"
+  trap 'kill -TERM $child 2>/dev/null || true; wait "$child" 2>/dev/null || true; exit 143' TERM INT
+  wait "$child" || true
+  exit 143
+fi
+exit "\${NX_STUB_EXIT:-0}"
+`,
+  )
+  writeExecutable(
+    join(binDir, 'npm'),
+    `#!/usr/bin/env bash
+printf 'npm %s\\n' "$*" >> "$VERIFY_STUB_LOG"
+exit "\${NPM_EXIT:-0}"
+`,
+  )
+  writeExecutable(
+    join(binDir, 'mvn'),
+    `#!/usr/bin/env bash
+printf 'mvn %s\\n' "$*" >> "$VERIFY_STUB_LOG"
+exit "\${MVN_EXIT:-0}"
+`,
+  )
+  return {
+    root,
+    binDir,
+    tmpDir,
+    logFile,
+    pidFile,
+    cleanup() {
+      rmSync(root, { recursive: true, force: true })
+    },
+  }
+}
+
+function runVerifySh(sandbox, extraEnv = {}) {
+  writeFile(sandbox.logFile, '')
+  const env = { ...cleanGitEnv }
+  for (const key of [
+    'NPM_EXIT',
+    'MVN_EXIT',
+    'VERIFY_NATIVE',
+    'VERIFY_FAIL_FAST',
+    'VERIFY_VERBOSE',
+    'VERIFY_SERIAL',
+    'NX_PARALLEL',
+    'NX_SKIP_NX_CACHE',
+    'NX_STUB_EXIT',
+    'NX_STUB_SLEEP',
+    'NX_STUB_PID_FILE',
+  ]) {
+    delete env[key]
+  }
+  const result = spawnSync('sh', [join(sandbox.root, 'scripts/verify.sh')], {
+    cwd: sandbox.root,
+    env: {
+      ...env,
+      PATH: `${sandbox.binDir}:${process.env.PATH}`,
+      TMPDIR: sandbox.tmpDir,
+      VERIFY_STUB_LOG: sandbox.logFile,
+      ...extraEnv,
+    },
+    encoding: 'utf8',
+    timeout: 15000,
+  })
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    log: readFileSync(sandbox.logFile, 'utf8'),
+  }
+}
+
+function createWorktreeSandbox(withDeps) {
+  const root = mkdtempSync(join(tmpdir(), 'worktree-selftest-'))
+  const repo = join(root, 'main')
+  const wt = join(root, 'wt1')
+  const binDir = join(root, 'bin')
+  mkdirSync(join(repo, 'scripts'), { recursive: true })
+  mkdirSync(binDir, { recursive: true })
+  copyFileSync(join(repoRoot, 'scripts/worktree-add.sh'), join(repo, 'scripts/worktree-add.sh'))
+  chmodSync(join(repo, 'scripts/worktree-add.sh'), 0o755)
+  writeFile(join(repo, 'README.md'), 'worktree selftest\n')
+  writeFile(join(repo, '.gitignore'), 'node_modules\n')
+  if (withDeps) {
+    writeFile(join(repo, 'web/node_modules/marker.txt'), 'web-deps\n')
+    writeFile(join(repo, 'node_modules/marker.txt'), 'root-deps\n')
+  }
+  git(repo, ['init', '-q'])
+  git(repo, ['config', 'user.email', 'worktree-selftest@example.invalid'])
+  git(repo, ['config', 'user.name', 'worktree selftest'])
+  git(repo, ['add', '-A'])
+  git(repo, ['commit', '-qm', 'init'])
+  const logFile = join(root, 'npm-stub.log')
+  writeExecutable(
+    join(binDir, 'npm'),
+    `#!/usr/bin/env bash
+printf 'npm %s\\n' "$*" >> "$WT_STUB_LOG"
+prefix=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--prefix" ]; then prefix="$arg"; fi
+  prev="$arg"
+done
+if [ -n "$prefix" ]; then mkdir -p "$prefix/node_modules"; printf 'installed\\n' > "$prefix/node_modules/.installed"; fi
+exit 0
+`,
+  )
+  writeFile(logFile, '')
+  const env = { ...cleanGitEnv }
+  delete env.GIT_CONFIG_GLOBAL
+  env.GIT_CONFIG_GLOBAL = '/dev/null'
+  const result = spawnSync('bash', [join(repo, 'scripts/worktree-add.sh'), 'feat/wt', wt, 'HEAD'], {
+    cwd: repo,
+    env: {
+      ...env,
+      PATH: `${binDir}:${process.env.PATH}`,
+      WT_STUB_LOG: logFile,
+    },
+    encoding: 'utf8',
+    timeout: 20000,
+  })
+  return {
+    root,
+    repo,
+    wt,
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    log: readFileSync(logFile, 'utf8'),
+    cleanup() {
+      spawnSync('git', ['worktree', 'remove', '--force', wt], {
+        cwd: repo,
+        env: cleanGitEnv,
+        encoding: 'utf8',
+      })
+      rmSync(root, { recursive: true, force: true })
+    },
   }
 }
 
@@ -255,6 +475,7 @@ function createHookSandbox() {
   mkdirSync(hookBin, { recursive: true })
   mkdirSync(tmpDir, { recursive: true })
   mkdirSync(join(root, 'web/node_modules'), { recursive: true })
+  mkdirSync(join(root, 'node_modules'), { recursive: true })
   mkdirSync(join(root, 'scripts'), { recursive: true })
   mkdirSync(join(root, '.githooks'), { recursive: true })
   copyFileSync(join(repoRoot, '.githooks/pre-commit'), join(root, '.githooks/pre-commit'))
@@ -454,6 +675,294 @@ testHook('pre-commit · 缺少 web/node_modules 时给出明确错误', (sandbox
     `应提示安装依赖：${res.stderr}`,
   )
 })
+
+// ---------------------------------------------------------------------------
+// Makefile 统一入口（#613 T04）
+// ---------------------------------------------------------------------------
+
+testIf(makeAvailable, 'dev-server · 无 jar 时增量构建后启动，失败退出码传播', (sandbox) => {
+  const res = runMake(sandbox, 'dev-server')
+  assert(res.status === 0, `make dev-server 应成功：${res.stderr}`)
+  assert(
+    res.log.includes('mvn -B -q -DskipTests -pl lingshu-oa-server -am package'),
+    `无 jar 时应增量构建（不是 install）：${res.log}`,
+  )
+  assert(
+    res.log.includes('java -jar lingshu-oa-server/target/lingshu-oa-server.jar'),
+    `应启动 dev profile jar：${res.log}`,
+  )
+  assert(!res.log.includes(' install'), `dev-server 不应每轮 mvn install：${res.log}`)
+  const failed = runMake(sandbox, 'dev-server', { MVN_EXIT: '4' })
+  assert(failed.status !== null && failed.status !== 0, `构建失败应非零退出，实际 ${failed.status}`)
+})
+
+testIf(makeAvailable, 'dev-server · jar 比源码新时跳过 Maven 构建', (sandbox) => {
+  const jar = join(sandbox.root, 'server/lingshu-oa-server/target/lingshu-oa-server.jar')
+  const source = join(sandbox.root, 'server/lingshu-oa-common/src/main/java/Result.java')
+  writeFile(jar, 'jar\n')
+  writeFile(source, 'class Result {}\n')
+  const future = new Date(Date.now() + 60_000)
+  utimesSync(jar, future, future)
+  const res = runMake(sandbox, 'dev-server')
+  assert(res.status === 0, `已最新 jar 的 dev-server 应成功：${res.stderr}`)
+  assert(res.log.includes('java -jar'), `应直接启动 jar：${res.log}`)
+  assert(!res.log.includes('mvn -B'), `jar 最新时不应进入 Maven：${res.log}`)
+})
+
+testIf(makeAvailable, 'Makefile · build/test/smoke 委托 Nx 原生命令', (sandbox) => {
+  const build = runMake(sandbox, 'build')
+  assert(build.status === 0, `make build 应成功：${build.stderr}`)
+  assert(
+    build.log.includes('nx run-many -t build -p web,server --parallel=3'),
+    `build 应调用 nx run-many：${build.log}`,
+  )
+  const testResult = runMake(sandbox, 'test')
+  assert(testResult.status === 0, `make test 应成功：${testResult.stderr}`)
+  assert(
+    testResult.log.includes('nx run web:test-unit'),
+    `test 应调用 web:test-unit：${testResult.log}`,
+  )
+  assert(
+    testResult.log.includes('nx run server:test'),
+    `test 应调用 server:test：${testResult.log}`,
+  )
+  const smoke = runMake(sandbox, 'smoke')
+  assert(smoke.status === 0, `make smoke 应成功：${smoke.stderr}`)
+  assert(smoke.log.includes('nx run web:smoke'), `smoke 应调用 web:smoke：${smoke.log}`)
+})
+
+testIf(
+  makeAvailable,
+  'Makefile · check 走影响范围判定、verify 全量、verify-fresh 绕过缓存',
+  (sandbox) => {
+    const check = runMake(sandbox, 'check')
+    assert(check.status === 0, `make check 应成功：${check.stderr}`)
+    assert(check.log.includes('check '), `check 应委托 scripts/check.mjs：${check.log}`)
+    const checkFailed = runMake(sandbox, 'check', { CHECK_EXIT: '4' })
+    assert(
+      checkFailed.status !== null && checkFailed.status !== 0,
+      `check 失败应让 make 非零退出，实际 ${checkFailed.status}`,
+    )
+    const verify = runMake(sandbox, 'verify')
+    assert(
+      verify.status === 0 && verify.log.includes('verify NX_SKIP_NX_CACHE= VERIFY_NATIVE='),
+      `verify 应走全量门禁：${verify.log}`,
+    )
+    const fresh = runMake(sandbox, 'verify-fresh')
+    assert(fresh.status === 0, `make verify-fresh 应成功：${fresh.stderr}`)
+    assert(
+      fresh.log.includes('verify NX_SKIP_NX_CACHE=true'),
+      `verify-fresh 应绕过 Nx 缓存：${fresh.log}`,
+    )
+  },
+)
+
+testIf(makeAvailable, 'Makefile · release-build 强制重建且不发布', (sandbox) => {
+  const res = runMake(sandbox, 'release-build')
+  assert(res.status === 0, `make release-build 应成功：${res.stderr}`)
+  assert(
+    res.log.includes('nx run-many -t build -p web,server --parallel=3'),
+    `应构建 jar 与 dist：${res.log}`,
+  )
+  assert(res.log.includes('NX_SKIP_NX_CACHE=true'), `发布构建应跳过任务缓存：${res.log}`)
+  assert(!/docker|gh release|publish|push/i.test(res.log), `release-build 不应发布：${res.log}`)
+})
+
+testIf(makeAvailable, 'Makefile · Nx 任务失败让 make 非零退出', (sandbox) => {
+  const res = runMake(sandbox, 'build', { NX_STUB_EXIT: '5' })
+  assert(res.status !== null && res.status !== 0, `nx 失败应让 make 非零退出，实际 ${res.status}`)
+})
+
+testIf(makeAvailable, 'Makefile · clean 只清项目产物，保留依赖与 Nx 缓存', (sandbox) => {
+  writeFile(join(sandbox.root, 'web/dist/index.html'), 'x\n')
+  writeFile(join(sandbox.root, 'server/lingshu-oa-common/target/a.class'), 'x\n')
+  writeFile(join(sandbox.root, 'web/coverage/x.json'), '{}\n')
+  writeFile(join(sandbox.root, 'web/node_modules/pkg/index.js'), 'x\n')
+  writeFile(join(sandbox.root, 'node_modules/nx/index.js'), 'x\n')
+  writeFile(join(sandbox.root, '.nx/cache/entry'), 'x\n')
+  writeFile(join(sandbox.root, 'perf/results/out.json'), '{}\n')
+  const res = runMake(sandbox, 'clean')
+  assert(res.status === 0, `make clean 应成功：${res.stderr}`)
+  assert(!existsSync(join(sandbox.root, 'web/dist')), 'web/dist 应被清理')
+  assert(
+    !existsSync(join(sandbox.root, 'server/lingshu-oa-common/target')),
+    'server target 应被清理',
+  )
+  assert(!existsSync(join(sandbox.root, 'perf/results')), 'perf/results 应被清理')
+  assert(existsSync(join(sandbox.root, 'web/node_modules/pkg/index.js')), 'web 依赖不应被清理')
+  assert(existsSync(join(sandbox.root, 'node_modules/nx/index.js')), '根依赖不应被清理')
+  assert(existsSync(join(sandbox.root, '.nx/cache/entry')), 'Nx 缓存不应被 clean 清理')
+})
+
+testHook('pre-commit · 缺少根 node_modules 时给出明确错误', (sandbox) => {
+  rmSync(join(sandbox.root, 'node_modules'), { recursive: true, force: true })
+  const res = runHook(sandbox)
+  assert(res.status !== null && res.status !== 0, '缺少根 node_modules 应失败')
+  assert(
+    res.stderr.includes('node_modules') && res.stderr.includes('npm ci'),
+    `应提示安装根依赖：${res.stderr}`,
+  )
+})
+
+{
+  const vs = createVerifySandbox()
+  try {
+    test('verify.sh · 原生命令回退与失败退出码', () => {
+      const ok = runVerifySh(vs, { VERIFY_NATIVE: '1' })
+      assert(ok.status === 0, `原生 verify 应成功：${ok.stderr}`)
+      assert(ok.log.includes('npm --prefix'), `应调用 npm verify：${ok.log}`)
+      assert(ok.log.includes('run verify'), `应调用前端 verify：${ok.log}`)
+      assert(
+        ok.log.includes('mvn -B -pl lingshu-oa-server -am test'),
+        `应调用服务端测试：${ok.log}`,
+      )
+      const npmFail = runVerifySh(vs, { VERIFY_NATIVE: '1', NPM_EXIT: '5' })
+      assert(npmFail.status === 5, `前端失败应传播退出码 5，实际 ${npmFail.status}`)
+      const mvnFail = runVerifySh(vs, { VERIFY_NATIVE: '1', MVN_EXIT: '7' })
+      assert(mvnFail.status === 7, `服务端失败应传播退出码 7，实际 ${mvnFail.status}`)
+    })
+
+    test('verify.sh · 默认由 Nx 并行调度并可调并发/快速失败/详细输出', () => {
+      const beforeTmp = readdirSync(vs.tmpDir).sort()
+      const ok = runVerifySh(vs)
+      assert(ok.status === 0, `默认 verify 应成功：${ok.stderr}`)
+      assert(
+        ok.log.includes('nx run-many -t verify -p web,server --parallel=3 --output-style=summary'),
+        `默认应并行调度 web:verify 与 server:verify：${ok.log}`,
+      )
+      assert(!ok.log.includes('npm --prefix'), '默认路径不应直接调用原生串行命令')
+      const tuned = runVerifySh(vs, {
+        NX_PARALLEL: '5',
+        VERIFY_FAIL_FAST: '1',
+        VERIFY_VERBOSE: '1',
+      })
+      assert(tuned.status === 0, `调参 verify 应成功：${tuned.stderr}`)
+      assert(tuned.log.includes('--parallel=5'), `NX_PARALLEL 应调整并发上限：${tuned.log}`)
+      assert(tuned.log.includes('--nxBail'), `VERIFY_FAIL_FAST 应启用快速失败：${tuned.log}`)
+      assert(
+        tuned.log.includes('--output-style=static'),
+        `VERIFY_VERBOSE 应输出完整日志：${tuned.log}`,
+      )
+      const serial = runVerifySh(vs, { VERIFY_SERIAL: '1' })
+      assert(serial.log.includes('--parallel=1'), `VERIFY_SERIAL 应串行回退：${serial.log}`)
+      const fresh = runVerifySh(vs, { NX_SKIP_NX_CACHE: 'true' })
+      assert(
+        fresh.log.includes('NX_SKIP_NX_CACHE=true'),
+        `verify-fresh 应透传跳过缓存：${fresh.log}`,
+      )
+      const failed = runVerifySh(vs, { NX_STUB_EXIT: '9' })
+      assert(failed.status === 9, `Nx 失败应传播退出码 9，实际 ${failed.status}`)
+      assert(
+        JSON.stringify(readdirSync(vs.tmpDir).sort()) === JSON.stringify(beforeTmp),
+        'verify 退出后应清理临时日志',
+      )
+    })
+
+    test('verify.sh · Ctrl+C 终止子进程组并清理临时资源', () => {
+      writeFile(vs.logFile, '')
+      const beforeTmp = readdirSync(vs.tmpDir).sort()
+      const env = { ...cleanGitEnv }
+      for (const key of ['VERIFY_NATIVE', 'NX_STUB_EXIT', 'NX_STUB_SLEEP', 'NX_STUB_PID_FILE']) {
+        delete env[key]
+      }
+      const helperScript = join(vs.root, 'interrupt-helper.cjs')
+      writeFile(
+        helperScript,
+        `const { spawn } = require('node:child_process')
+const { existsSync } = require('node:fs')
+const child = spawn('sh', [${JSON.stringify(join(vs.root, 'scripts/verify.sh'))}], {
+  cwd: ${JSON.stringify(vs.root)},
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
+const pidFile = ${JSON.stringify(vs.pidFile)}
+const started = Date.now()
+const timer = setInterval(() => {
+  // 等 Nx stub 真正启动（写入 pid 文件）后再发 SIGINT，避免在 verify.sh 尚未记下 nx_pid 时抢先中断留下孤儿进程。
+  if (existsSync(pidFile) || Date.now() - started > 5000) {
+    clearInterval(timer)
+    setTimeout(() => child.kill('SIGINT'), 200)
+  }
+}, 50)
+child.on('exit', (code, signal) => {
+  clearInterval(timer)
+  console.log(JSON.stringify({ code, signal }))
+})
+`,
+      )
+      const result = spawnSync(process.execPath, [helperScript], {
+        cwd: vs.root,
+        encoding: 'utf8',
+        timeout: 15000,
+        env: {
+          ...env,
+          PATH: `${vs.binDir}:${process.env.PATH}`,
+          TMPDIR: vs.tmpDir,
+          VERIFY_STUB_LOG: vs.logFile,
+          NX_STUB_SLEEP: '1',
+          NX_STUB_PID_FILE: vs.pidFile,
+        },
+      })
+      assert(result.status === 0, `中断辅助脚本应成功：${result.stderr}`)
+      const outcome = JSON.parse(result.stdout.trim().split('\n').at(-1))
+      assert(outcome.code === 130, `Ctrl+C 应以 130 退出：${result.stdout}`)
+      assert(waitDead(vs.pidFile), '验证脚本退出后 Nx 子进程组应被终止')
+      assert(
+        JSON.stringify(readdirSync(vs.tmpDir).sort()) === JSON.stringify(beforeTmp),
+        '中断后应清理临时日志',
+      )
+    })
+  } finally {
+    vs.cleanup()
+  }
+}
+
+{
+  const ws = createWorktreeSandbox(true)
+  try {
+    test('worktree-add · 新建 worktree 准备根与 web 依赖', () => {
+      assert(ws.status === 0, `worktree-add 应成功：${ws.stdout}\n${ws.stderr}`)
+      if (process.platform === 'darwin') {
+        assert(existsSync(join(ws.wt, 'web/node_modules/marker.txt')), '应复制 web/node_modules')
+        assert(existsSync(join(ws.wt, 'node_modules/marker.txt')), '应复制根 node_modules')
+        assert(ws.log.trim() === '', `主检出已有依赖时不应重装：${ws.log}`)
+      } else {
+        assert(
+          ws.log.includes(`npm --prefix ${ws.wt}/web ci --prefer-offline`),
+          `Linux 应走离线 npm ci（web）：${ws.log}`,
+        )
+        assert(
+          ws.log.includes(`npm --prefix ${ws.wt} ci --prefer-offline`),
+          `Linux 应走离线 npm ci（根）：${ws.log}`,
+        )
+        assert(existsSync(join(ws.wt, 'web/node_modules/.installed')), 'web 依赖应由 npm ci 安装')
+        assert(existsSync(join(ws.wt, 'node_modules/.installed')), '根依赖应由 npm ci 安装')
+      }
+    })
+  } finally {
+    ws.cleanup()
+  }
+}
+
+{
+  const ws = createWorktreeSandbox(false)
+  try {
+    test('worktree-add · 主检出缺依赖时回退 npm ci --prefer-offline', () => {
+      assert(ws.status === 0, `worktree-add 应成功：${ws.stdout}\n${ws.stderr}`)
+      assert(
+        ws.log.includes(`npm --prefix ${ws.wt}/web ci --prefer-offline`),
+        `web 应走 npm ci：${ws.log}`,
+      )
+      assert(
+        ws.log.includes(`npm --prefix ${ws.wt} ci --prefer-offline`),
+        `根应走 npm ci：${ws.log}`,
+      )
+      assert(existsSync(join(ws.wt, 'web/node_modules/.installed')), 'web 依赖应由 npm ci 安装')
+      assert(existsSync(join(ws.wt, 'node_modules/.installed')), '根依赖应由 npm ci 安装')
+    })
+  } finally {
+    ws.cleanup()
+  }
+}
 
 if (failures.length) {
   console.error('本地开发工具链离线自测失败：')

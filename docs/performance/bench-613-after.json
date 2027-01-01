@@ -1,0 +1,3320 @@
+{
+  "generatedAt": "2026-12-31T19:56:32.232Z",
+  "env": {
+    "capturedAt": "2026-12-31T18:02:22.769Z",
+    "commit": "485551fafac27d04c83de4723818077c003a2174",
+    "branch": "feat/nx-unified-engineering-613",
+    "dirty": false,
+    "node": "v22.24.0",
+    "npm": "10.9.9",
+    "java": "openjdk version \"21.0.12\" 2026-07-21 LTS",
+    "mvn": "Apache Maven 3.9.16 (2bdd9fddda4b155ebf8000e807eb73fd829a51d5)",
+    "os": "darwin 27.3.0 (arm64)",
+    "cpu": "Apple M1 Pro",
+    "cpuCount": 10,
+    "memoryGb": 32,
+    "tz": "Asia/Singapore"
+  },
+  "scenarios": {
+    "B01": {
+      "variants": {
+        "after": {
+          "id": "B01",
+          "title": "无依赖缓存全量冷构建",
+          "variant": "after",
+          "cacheState": "cold（隔离 npm cache 与 maven local repo）",
+          "scope": "全仓构建：服务端 mvn install（跳过测试）+ 前端 npm ci 与 build:prod；不含测试",
+          "preconditions": "网络可访问 npm registry 与 Maven Central；机器空闲",
+          "reproduce": "node scripts/bench.mjs run B01 --runs 3 --variant baseline --label baseline",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 223688.4,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 791.9,
+                  "log": "logs/B01-after-run1-clean-outputs.log"
+                },
+                {
+                  "name": "root-ci-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 3779.9,
+                  "log": "logs/B01-after-run1-root-ci-cold.log"
+                },
+                {
+                  "name": "web-ci-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 11755.3,
+                  "log": "logs/B01-after-run1-web-ci-cold.log"
+                },
+                {
+                  "name": "server-install-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 195736.2,
+                  "log": "logs/B01-after-run1-server-install-cold.log"
+                },
+                {
+                  "name": "web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 11624.6,
+                  "log": "logs/B01-after-run1-web-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 244139.6,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 424.9,
+                  "log": "logs/B01-after-run2-clean-outputs.log"
+                },
+                {
+                  "name": "root-ci-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 8829.2,
+                  "log": "logs/B01-after-run2-root-ci-cold.log"
+                },
+                {
+                  "name": "web-ci-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 12653.4,
+                  "log": "logs/B01-after-run2-web-ci-cold.log"
+                },
+                {
+                  "name": "server-install-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 210504.8,
+                  "log": "logs/B01-after-run2-server-install-cold.log"
+                },
+                {
+                  "name": "web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 11727,
+                  "log": "logs/B01-after-run2-web-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 252828.6,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 511.8,
+                  "log": "logs/B01-after-run3-clean-outputs.log"
+                },
+                {
+                  "name": "root-ci-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 8607.3,
+                  "log": "logs/B01-after-run3-root-ci-cold.log"
+                },
+                {
+                  "name": "web-ci-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 13670.7,
+                  "log": "logs/B01-after-run3-web-ci-cold.log"
+                },
+                {
+                  "name": "server-install-cold",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 218170.8,
+                  "log": "logs/B01-after-run3-server-install-cold.log"
+                },
+                {
+                  "name": "web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 11867.8,
+                  "log": "logs/B01-after-run3-web-build.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B02": {
+      "variants": {
+        "after": {
+          "id": "B02",
+          "title": "依赖命中全量构建",
+          "variant": "after",
+          "cacheState": "warm（默认 npm cache 与 ~/.m2 命中），清空构建产物",
+          "scope": "全仓构建：npm ci（命中缓存）+ 服务端 mvn install（跳过测试）+ 前端 build:prod",
+          "preconditions": "依赖缓存已预热（至少一次 npm ci 与 mvn install）",
+          "reproduce": "node scripts/bench.mjs run B02 --runs 3 --variant baseline --label baseline",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 58289.6,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 478.1,
+                  "log": "logs/B02-after-run1-clean-outputs.log"
+                },
+                {
+                  "name": "root-ci-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 1655.9,
+                  "log": "logs/B02-after-run1-root-ci-warm.log"
+                },
+                {
+                  "name": "web-ci-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 5300.2,
+                  "log": "logs/B02-after-run1-web-ci-warm.log"
+                },
+                {
+                  "name": "server-install-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 40471.9,
+                  "log": "logs/B02-after-run1-server-install-warm.log"
+                },
+                {
+                  "name": "web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 10383,
+                  "log": "logs/B02-after-run1-web-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 57879.1,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 436.2,
+                  "log": "logs/B02-after-run2-clean-outputs.log"
+                },
+                {
+                  "name": "root-ci-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 1466.3,
+                  "log": "logs/B02-after-run2-root-ci-warm.log"
+                },
+                {
+                  "name": "web-ci-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 5370.3,
+                  "log": "logs/B02-after-run2-web-ci-warm.log"
+                },
+                {
+                  "name": "server-install-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 39575.3,
+                  "log": "logs/B02-after-run2-server-install-warm.log"
+                },
+                {
+                  "name": "web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 11030.7,
+                  "log": "logs/B02-after-run2-web-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 56790.8,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 459.7,
+                  "log": "logs/B02-after-run3-clean-outputs.log"
+                },
+                {
+                  "name": "root-ci-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 1620.7,
+                  "log": "logs/B02-after-run3-root-ci-warm.log"
+                },
+                {
+                  "name": "web-ci-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 5652.8,
+                  "log": "logs/B02-after-run3-web-ci-warm.log"
+                },
+                {
+                  "name": "server-install-warm",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 38673.6,
+                  "log": "logs/B02-after-run3-server-install-warm.log"
+                },
+                {
+                  "name": "web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 10383.5,
+                  "log": "logs/B02-after-run3-web-build.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B03": {
+      "variants": {
+        "after": {
+          "id": "B03",
+          "title": "无变更重复验证与构建（可缓存范围）",
+          "variant": "after",
+          "cacheState": "warm（无源码变更；对应 Nx 白名单缓存范围）",
+          "scope": "前端 verify（verify:static + test:unit）与 build:prod；基线无任务缓存，每轮全跑",
+          "preconditions": "依赖与构建产物已就绪；工作区无改动",
+          "reproduce": "node scripts/bench.mjs run B03 --runs 3 --variant baseline --label baseline",
+          "warmupRuns": 1,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 4438.4,
+              "steps": [
+                {
+                  "name": "nx-web-verify",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 3992.8,
+                  "log": "logs/B03-after-run1-nx-web-verify.log"
+                },
+                {
+                  "name": "nx-web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 445.5,
+                  "log": "logs/B03-after-run1-nx-web-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 4519.2,
+              "steps": [
+                {
+                  "name": "nx-web-verify",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 4052.6,
+                  "log": "logs/B03-after-run2-nx-web-verify.log"
+                },
+                {
+                  "name": "nx-web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 466.5,
+                  "log": "logs/B03-after-run2-nx-web-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 4551.7,
+              "steps": [
+                {
+                  "name": "nx-web-verify",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 4093.5,
+                  "log": "logs/B03-after-run3-nx-web-verify.log"
+                },
+                {
+                  "name": "nx-web-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 458.1,
+                  "log": "logs/B03-after-run3-nx-web-build.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B13": {
+      "variants": {
+        "after": {
+          "id": "B13",
+          "title": "发布构建（本地演练，不推送镜像/不创建 Release）",
+          "variant": "after",
+          "cacheState": "warm（依赖已就绪，清空构建产物）",
+          "scope": "release.yml validate 等价负载：服务端 mvn package + 前端 build:prod",
+          "preconditions": "依赖已就绪；不推送镜像、不创建 Release",
+          "reproduce": "node scripts/bench.mjs run B13 --runs 3 --variant baseline --label baseline",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 41627.3,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 442.4,
+                  "log": "logs/B13-after-run1-clean-outputs.log"
+                },
+                {
+                  "name": "release-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 41184.6,
+                  "log": "logs/B13-after-run1-release-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 40380.7,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 441.3,
+                  "log": "logs/B13-after-run2-clean-outputs.log"
+                },
+                {
+                  "name": "release-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 39939.3,
+                  "log": "logs/B13-after-run2-release-build.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 44398.1,
+              "steps": [
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 445.4,
+                  "log": "logs/B13-after-run3-clean-outputs.log"
+                },
+                {
+                  "name": "release-build",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 43952.6,
+                  "log": "logs/B13-after-run3-release-build.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B04": {
+      "variants": {
+        "after": {
+          "id": "B04",
+          "title": "单前端组件快速验证（范围差异单列）",
+          "variant": "after",
+          "cacheState": "warm（改动单个前端组件）",
+          "scope": "基线无范围选择：全仓 verify；目标实现：受影响项目 check（web）",
+          "preconditions": "依赖与构建产物已就绪",
+          "reproduce": "node scripts/bench.mjs run B04 --runs 3 --variant after --label after",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 106643.8,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 106643.6,
+                  "log": "logs/B04-after-run1-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 94940.5,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 94940.5,
+                  "log": "logs/B04-after-run2-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 93576.6,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 93576.5,
+                  "log": "logs/B04-after-run3-make-check.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B05": {
+      "variants": {
+        "after": {
+          "id": "B05",
+          "title": "单后端模块快速验证（范围差异单列）",
+          "variant": "after",
+          "cacheState": "warm（改动单个后端域模块）",
+          "scope": "基线无范围选择：全仓 verify；目标实现：受影响项目 check（server 单模块）",
+          "preconditions": "依赖与构建产物已就绪",
+          "reproduce": "node scripts/bench.mjs run B05 --runs 3 --variant after --label after",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 22718.5,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 22718.3,
+                  "log": "logs/B05-after-run1-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 11636.8,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 11636.8,
+                  "log": "logs/B05-after-run2-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 11075.2,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 11075.2,
+                  "log": "logs/B05-after-run3-make-check.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B06": {
+      "variants": {
+        "after": {
+          "id": "B06",
+          "title": "后端公共模块快速验证（范围差异单列）",
+          "variant": "after",
+          "cacheState": "warm（改动 lingshu-oa-common）",
+          "scope": "基线无范围选择：全仓 verify；目标实现：公共模块覆盖下游（受影响模块 + 服务端测试）",
+          "preconditions": "依赖与构建产物已就绪",
+          "reproduce": "node scripts/bench.mjs run B06 --runs 3 --variant after --label after",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 347035.6,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 347035.4,
+                  "log": "logs/B06-after-run1-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 353597,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 353597,
+                  "log": "logs/B06-after-run2-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 345197.6,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 345197.5,
+                  "log": "logs/B06-after-run3-make-check.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B07": {
+      "variants": {
+        "after": {
+          "id": "B07",
+          "title": "跨端契约改动验证（范围差异单列）",
+          "variant": "after",
+          "cacheState": "warm（改动 DTO/接口与前端调用）",
+          "scope": "基线无范围选择：全仓 verify；目标实现：跨端不确定时扩大到前后端完整验证",
+          "preconditions": "依赖与构建产物已就绪",
+          "reproduce": "node scripts/bench.mjs run B07 --runs 3 --variant after --label after",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 431060.2,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 431060,
+                  "log": "logs/B07-after-run1-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 427861.2,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 427861.1,
+                  "log": "logs/B07-after-run2-make-check.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 430292.3,
+              "steps": [
+                {
+                  "name": "make-check",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 430292.3,
+                  "log": "logs/B07-after-run3-make-check.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B08": {
+      "variants": {
+        "after": {
+          "id": "B08",
+          "title": "开发冷启动到后端服务就绪",
+          "variant": "after",
+          "cacheState": "cold（清空构建产物后启动）",
+          "scope": "后端 dev profile 到 8800 端口可连接；不含数据库/数据卷清理",
+          "preconditions": "本机 3306 MySQL 与 6379 Redis 可用（不清数据卷）；端口 8800 空闲",
+          "reproduce": "node scripts/bench.mjs run B08 --runs 3 --variant baseline --label baseline",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 39478.5,
+              "steps": [
+                {
+                  "name": "bootstrap",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 40.6,
+                  "log": "logs/B08-after-run1-bootstrap.log"
+                },
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 465.7,
+                  "log": "logs/B08-after-run1-clean-outputs.log"
+                },
+                {
+                  "name": "dev-server-ready",
+                  "ok": true,
+                  "exitCode": null,
+                  "signal": "SIGTERM",
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 38869.6,
+                  "log": "logs/B08-after-run1-dev-server-ready.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 39081,
+              "steps": [
+                {
+                  "name": "bootstrap",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 38.2,
+                  "log": "logs/B08-after-run2-bootstrap.log"
+                },
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 276.4,
+                  "log": "logs/B08-after-run2-clean-outputs.log"
+                },
+                {
+                  "name": "dev-server-ready",
+                  "ok": true,
+                  "exitCode": null,
+                  "signal": "SIGTERM",
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 38665.4,
+                  "log": "logs/B08-after-run2-dev-server-ready.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 39285.5,
+              "steps": [
+                {
+                  "name": "bootstrap",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 39,
+                  "log": "logs/B08-after-run3-bootstrap.log"
+                },
+                {
+                  "name": "clean-outputs",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 277.6,
+                  "log": "logs/B08-after-run3-clean-outputs.log"
+                },
+                {
+                  "name": "dev-server-ready",
+                  "ok": true,
+                  "exitCode": null,
+                  "signal": "SIGTERM",
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 38867.9,
+                  "log": "logs/B08-after-run3-dev-server-ready.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B09": {
+      "variants": {
+        "after": {
+          "id": "B09",
+          "title": "开发热启动到后端服务就绪",
+          "variant": "after",
+          "cacheState": "warm（构建产物已就绪，无源码变更）",
+          "scope": "后端 dev profile 到 8800 端口可连接；复用已有构建与依赖",
+          "preconditions": "已至少完成一次构建；本机 3306 MySQL 与 6379 Redis 可用；端口 8800 空闲",
+          "reproduce": "node scripts/bench.mjs run B09 --runs 3 --variant baseline --label baseline",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 5986.7,
+              "steps": [
+                {
+                  "name": "dev-server-ready",
+                  "ok": true,
+                  "exitCode": null,
+                  "signal": "SIGTERM",
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 5884.1,
+                  "log": "logs/B09-after-run1-dev-server-ready.log"
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 5989.6,
+              "steps": [
+                {
+                  "name": "dev-server-ready",
+                  "ok": true,
+                  "exitCode": null,
+                  "signal": "SIGTERM",
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 5888.8,
+                  "log": "logs/B09-after-run2-dev-server-ready.log"
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 6085.6,
+              "steps": [
+                {
+                  "name": "dev-server-ready",
+                  "ok": true,
+                  "exitCode": null,
+                  "signal": "SIGTERM",
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 5985.2,
+                  "log": "logs/B09-after-run3-dev-server-ready.log"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "B10": {
+      "variants": {
+        "after": {
+          "id": "B10",
+          "title": "本地完整验证",
+          "variant": "after",
+          "cacheState": "warm（无变更）",
+          "scope": "verify.sh：前端 verify（verify:static + test:unit）串行服务端 mvn test",
+          "preconditions": "依赖与构建产物已就绪；TZ=Asia/Shanghai；机器空闲",
+          "reproduce": "node scripts/bench.mjs run B10 --runs 3 --variant baseline --label baseline",
+          "warmupRuns": 0,
+          "runs": [
+            {
+              "sample": 1,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 406669.4,
+              "steps": [
+                {
+                  "name": "verify-parallel",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 406668.9,
+                  "log": "logs/B10-after-run1-verify-parallel.log",
+                  "metrics": {
+                    "webTests": null,
+                    "mvnTests": null
+                  }
+                }
+              ]
+            },
+            {
+              "sample": 2,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 400143,
+              "steps": [
+                {
+                  "name": "verify-parallel",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 400142.7,
+                  "log": "logs/B10-after-run2-verify-parallel.log",
+                  "metrics": {
+                    "webTests": null,
+                    "mvnTests": null
+                  }
+                }
+              ]
+            },
+            {
+              "sample": 3,
+              "ok": true,
+              "exitCode": 0,
+              "wallMs": 398882.7,
+              "steps": [
+                {
+                  "name": "verify-parallel",
+                  "ok": true,
+                  "exitCode": 0,
+                  "signal": null,
+                  "timedOut": false,
+                  "error": null,
+                  "wallMs": 398882.5,
+                  "log": "logs/B10-after-run3-verify-parallel.log",
+                  "metrics": {
+                    "webTests": null,
+                    "mvnTests": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "ci": {
+    "Regression": {
+      "reproduce": "node scripts/bench.mjs import-ci --workflow Regression --run <ids> --label after",
+      "runs": {
+        "53020306836": {
+          "workflow": "Regression",
+          "runId": "53020306836",
+          "title": "Regression",
+          "event": "workflow_dispatch",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "f9bc95eab101efd9c1a49624aa56d1c8028b61d4",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53020306836",
+          "createdAt": "2026-12-31T18:51:27Z",
+          "wallSeconds": 526,
+          "queueSeconds": 4,
+          "runnerSeconds": 1144,
+          "jobs": [
+            {
+              "id": 164171608367,
+              "name": "Compatibility matrix (WebKit)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004533",
+              "startedAt": "2026-12-31T18:51:31Z",
+              "completedAt": "2026-12-31T18:57:57Z",
+              "durationSeconds": 386,
+              "queueSeconds": 4,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 20
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 8
+                },
+                {
+                  "name": "Run static compatibility matrix",
+                  "conclusion": "success",
+                  "durationSeconds": 343
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164171608683,
+              "name": "Stack E2E (API + functional)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004535",
+              "startedAt": "2026-12-31T18:51:35Z",
+              "completedAt": "2026-12-31T19:00:17Z",
+              "durationSeconds": 522,
+              "queueSeconds": 8,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Set up Docker Buildx",
+                  "conclusion": "success",
+                  "durationSeconds": 9
+                },
+                {
+                  "name": "Build server and web images in parallel",
+                  "conclusion": "success",
+                  "durationSeconds": 134
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 6
+                },
+                {
+                  "name": "Read Playwright version",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Cache Playwright browsers",
+                  "conclusion": "success",
+                  "durationSeconds": 6
+                },
+                {
+                  "name": "Install Playwright browsers (cache miss)",
+                  "conclusion": "skipped",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Install Playwright system dependencies (cache hit)",
+                  "conclusion": "success",
+                  "durationSeconds": 25
+                },
+                {
+                  "name": "Run stack regression",
+                  "conclusion": "success",
+                  "durationSeconds": 319
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Cache Playwright browsers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Build server and web images in parallel",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Set up Docker Buildx",
+                  "conclusion": "success",
+                  "durationSeconds": 9
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164171608700,
+              "name": "Compatibility matrix (Chromium)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004534",
+              "startedAt": "2026-12-31T18:51:34Z",
+              "completedAt": "2026-12-31T18:55:30Z",
+              "durationSeconds": 236,
+              "queueSeconds": 7,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 29
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Run static compatibility matrix",
+                  "conclusion": "success",
+                  "durationSeconds": 191
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        },
+        "53022117446": {
+          "workflow": "Regression",
+          "runId": "53022117446",
+          "title": "Regression",
+          "event": "workflow_dispatch",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "469395b65e062b9321edba5f665d204a7043a570",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53022117446",
+          "createdAt": "2026-12-31T19:04:28Z",
+          "wallSeconds": 420,
+          "queueSeconds": 3,
+          "runnerSeconds": 969,
+          "jobs": [
+            {
+              "id": 164177630497,
+              "name": "Stack E2E (API + functional)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004546",
+              "startedAt": "2026-12-31T19:04:32Z",
+              "completedAt": "2026-12-31T19:11:31Z",
+              "durationSeconds": 419,
+              "queueSeconds": 4,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Set up Docker Buildx",
+                  "conclusion": "success",
+                  "durationSeconds": 7
+                },
+                {
+                  "name": "Build server and web images in parallel",
+                  "conclusion": "success",
+                  "durationSeconds": 24
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 8
+                },
+                {
+                  "name": "Read Playwright version",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Cache Playwright browsers",
+                  "conclusion": "success",
+                  "durationSeconds": 6
+                },
+                {
+                  "name": "Install Playwright browsers (cache miss)",
+                  "conclusion": "skipped",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Install Playwright system dependencies (cache hit)",
+                  "conclusion": "success",
+                  "durationSeconds": 20
+                },
+                {
+                  "name": "Run stack regression",
+                  "conclusion": "success",
+                  "durationSeconds": 338
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Cache Playwright browsers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Build server and web images in parallel",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Post Set up Docker Buildx",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164177630943,
+              "name": "Compatibility matrix (WebKit)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004547",
+              "startedAt": "2026-12-31T19:04:31Z",
+              "completedAt": "2026-12-31T19:09:54Z",
+              "durationSeconds": 323,
+              "queueSeconds": 3,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 27
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 6
+                },
+                {
+                  "name": "Run static compatibility matrix",
+                  "conclusion": "success",
+                  "durationSeconds": 280
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164177630986,
+              "name": "Compatibility matrix (Chromium)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004548",
+              "startedAt": "2026-12-31T19:04:43Z",
+              "completedAt": "2026-12-31T19:08:30Z",
+              "durationSeconds": 227,
+              "queueSeconds": 15,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 36
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Run static compatibility matrix",
+                  "conclusion": "success",
+                  "durationSeconds": 170
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        },
+        "53023490149": {
+          "workflow": "Regression",
+          "runId": "53023490149",
+          "title": "Regression",
+          "event": "workflow_dispatch",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "8124a42437fa9fc9d759db73c0ff5dd6d201a7e1",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53023490149",
+          "createdAt": "2026-12-31T19:14:13Z",
+          "wallSeconds": 396,
+          "queueSeconds": 3,
+          "runnerSeconds": 1024,
+          "jobs": [
+            {
+              "id": 164182194008,
+              "name": "Compatibility matrix (Chromium)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004564",
+              "startedAt": "2026-12-31T19:14:16Z",
+              "completedAt": "2026-12-31T19:18:20Z",
+              "durationSeconds": 244,
+              "queueSeconds": 3,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 28
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 6
+                },
+                {
+                  "name": "Run static compatibility matrix",
+                  "conclusion": "success",
+                  "durationSeconds": 197
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164182194379,
+              "name": "Stack E2E (API + functional)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004566",
+              "startedAt": "2026-12-31T19:14:22Z",
+              "completedAt": "2026-12-31T19:20:52Z",
+              "durationSeconds": 390,
+              "queueSeconds": 9,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Set up Docker Buildx",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Build server and web images in parallel",
+                  "conclusion": "success",
+                  "durationSeconds": 13
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 8
+                },
+                {
+                  "name": "Read Playwright version",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Cache Playwright browsers",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Install Playwright browsers (cache miss)",
+                  "conclusion": "skipped",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Install Playwright system dependencies (cache hit)",
+                  "conclusion": "success",
+                  "durationSeconds": 20
+                },
+                {
+                  "name": "Run stack regression",
+                  "conclusion": "success",
+                  "durationSeconds": 329
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Cache Playwright browsers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Build server and web images in parallel",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Set up Docker Buildx",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164182194456,
+              "name": "Compatibility matrix (WebKit)",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004565",
+              "startedAt": "2026-12-31T19:14:21Z",
+              "completedAt": "2026-12-31T19:20:51Z",
+              "durationSeconds": 390,
+              "queueSeconds": 8,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 30
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 7
+                },
+                {
+                  "name": "Run static compatibility matrix",
+                  "conclusion": "success",
+                  "durationSeconds": 342
+                },
+                {
+                  "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "CI": {
+      "reproduce": "node scripts/bench.mjs import-ci --workflow CI --run <ids> --label after",
+      "runs": {
+        "53023396369": {
+          "workflow": "CI",
+          "runId": "53023396369",
+          "title": "perf(engineering): 引入 Nx 统一工程管理并优化本地开发、构建测试与 CI/CD 性能 (#613)",
+          "event": "pull_request",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "8124a42437fa9fc9d759db73c0ff5dd6d201a7e1",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53023396369",
+          "createdAt": "2026-12-31T19:13:32Z",
+          "wallSeconds": 527,
+          "queueSeconds": 20,
+          "runnerSeconds": 839,
+          "jobs": [
+            {
+              "id": 164182019718,
+              "name": "Detect code changes",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004558",
+              "startedAt": "2026-12-31T19:13:53Z",
+              "completedAt": "2026-12-31T19:14:02Z",
+              "durationSeconds": 9,
+              "queueSeconds": 21,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Compute affected plan (observe)",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164182021387,
+              "name": "Manual affected verification",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:13:52Z",
+              "completedAt": "2026-12-31T19:13:51Z",
+              "durationSeconds": -1,
+              "queueSeconds": 20,
+              "steps": []
+            },
+            {
+              "id": 164182022035,
+              "name": "Manual stack regression",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:13:52Z",
+              "completedAt": "2026-12-31T19:13:51Z",
+              "durationSeconds": -1,
+              "queueSeconds": 20,
+              "steps": []
+            },
+            {
+              "id": 164182093401,
+              "name": "Manual benchmark (B10)",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:14:01Z",
+              "completedAt": "2026-12-31T19:13:51Z",
+              "durationSeconds": -10,
+              "queueSeconds": 29,
+              "steps": []
+            },
+            {
+              "id": 164182104498,
+              "name": "Backend tests and package",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004560",
+              "startedAt": "2026-12-31T19:14:08Z",
+              "completedAt": "2026-12-31T19:22:39Z",
+              "durationSeconds": 511,
+              "queueSeconds": 36,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run backend verification (tests, coverage, jar)",
+                  "conclusion": "success",
+                  "durationSeconds": 498
+                },
+                {
+                  "name": "Report backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Assert backend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Assert backend jar",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164182104503,
+              "name": "Frontend quality, smoke tests, and build",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004561",
+              "startedAt": "2026-12-31T19:14:16Z",
+              "completedAt": "2026-12-31T19:19:47Z",
+              "durationSeconds": 331,
+              "queueSeconds": 44,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 23
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Verify frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 118
+                },
+                {
+                  "name": "Report frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Assert frontend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Build frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run Playwright smoke tests",
+                  "conclusion": "success",
+                  "durationSeconds": 160
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        },
+        "53023433122": {
+          "workflow": "CI",
+          "runId": "53023433122",
+          "title": "CI",
+          "event": "workflow_dispatch",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "8124a42437fa9fc9d759db73c0ff5dd6d201a7e1",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53023433122",
+          "createdAt": "2026-12-31T19:13:48Z",
+          "wallSeconds": 691,
+          "queueSeconds": 13,
+          "runnerSeconds": 1106,
+          "jobs": [
+            {
+              "id": 164182091158,
+              "name": "Detect code changes",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004559",
+              "startedAt": "2026-12-31T19:14:03Z",
+              "completedAt": "2026-12-31T19:14:11Z",
+              "durationSeconds": 8,
+              "queueSeconds": 15,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Compute affected plan (observe)",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164182093044,
+              "name": "Manual benchmark (B10)",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:14:01Z",
+              "completedAt": "2026-12-31T19:14:01Z",
+              "durationSeconds": 0,
+              "queueSeconds": 13,
+              "steps": []
+            },
+            {
+              "id": 164182093450,
+              "name": "Manual affected verification",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:14:01Z",
+              "completedAt": "2026-12-31T19:14:01Z",
+              "durationSeconds": 0,
+              "queueSeconds": 13,
+              "steps": []
+            },
+            {
+              "id": 164182161043,
+              "name": "Manual stack regression",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:14:10Z",
+              "completedAt": "2026-12-31T19:14:01Z",
+              "durationSeconds": -9,
+              "queueSeconds": 22,
+              "steps": []
+            },
+            {
+              "id": 164182166302,
+              "name": "Frontend quality, smoke tests, and build",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004563",
+              "startedAt": "2026-12-31T19:14:13Z",
+              "completedAt": "2026-12-31T19:21:20Z",
+              "durationSeconds": 427,
+              "queueSeconds": 25,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 20
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 10
+                },
+                {
+                  "name": "Verify frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 166
+                },
+                {
+                  "name": "Report frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Assert frontend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Build frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Run Playwright smoke tests",
+                  "conclusion": "success",
+                  "durationSeconds": 210
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164182166304,
+              "name": "Backend tests and package",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004562",
+              "startedAt": "2026-12-31T19:14:12Z",
+              "completedAt": "2026-12-31T19:25:32Z",
+              "durationSeconds": 680,
+              "queueSeconds": 24,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run backend verification (tests, coverage, jar)",
+                  "conclusion": "success",
+                  "durationSeconds": 660
+                },
+                {
+                  "name": "Report backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Assert backend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Assert backend jar",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        },
+        "53025111423": {
+          "workflow": "CI",
+          "runId": "53025111423",
+          "title": "CI",
+          "event": "workflow_dispatch",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "8124a42437fa9fc9d759db73c0ff5dd6d201a7e1",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53025111423",
+          "createdAt": "2026-12-31T19:26:01Z",
+          "wallSeconds": 499,
+          "queueSeconds": 2,
+          "runnerSeconds": 885,
+          "jobs": [
+            {
+              "id": 164187565834,
+              "name": "Detect code changes",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004567",
+              "startedAt": "2026-12-31T19:26:04Z",
+              "completedAt": "2026-12-31T19:26:11Z",
+              "durationSeconds": 7,
+              "queueSeconds": 3,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Compute affected plan (observe)",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164187567420,
+              "name": "Manual affected verification",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:26:03Z",
+              "completedAt": "2026-12-31T19:26:03Z",
+              "durationSeconds": 0,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164187567581,
+              "name": "Manual benchmark (B10)",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:26:03Z",
+              "completedAt": "2026-12-31T19:26:03Z",
+              "durationSeconds": 0,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164187567653,
+              "name": "Manual stack regression",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:26:03Z",
+              "completedAt": "2026-12-31T19:26:03Z",
+              "durationSeconds": 0,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164187626535,
+              "name": "Frontend quality, smoke tests, and build",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004568",
+              "startedAt": "2026-12-31T19:26:18Z",
+              "completedAt": "2026-12-31T19:33:06Z",
+              "durationSeconds": 408,
+              "queueSeconds": 17,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 22
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 8
+                },
+                {
+                  "name": "Verify frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 160
+                },
+                {
+                  "name": "Report frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Assert frontend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Build frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Run Playwright smoke tests",
+                  "conclusion": "success",
+                  "durationSeconds": 201
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164187626584,
+              "name": "Backend tests and package",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004569",
+              "startedAt": "2026-12-31T19:26:32Z",
+              "completedAt": "2026-12-31T19:34:22Z",
+              "durationSeconds": 470,
+              "queueSeconds": 31,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 7
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run backend verification (tests, coverage, jar)",
+                  "conclusion": "success",
+                  "durationSeconds": 444
+                },
+                {
+                  "name": "Report backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Assert backend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Assert backend jar",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        },
+        "53026343943": {
+          "workflow": "CI",
+          "runId": "53026343943",
+          "title": "CI",
+          "event": "workflow_dispatch",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "8124a42437fa9fc9d759db73c0ff5dd6d201a7e1",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53026343943",
+          "createdAt": "2026-12-31T19:35:13Z",
+          "wallSeconds": 601,
+          "queueSeconds": 2,
+          "runnerSeconds": 939,
+          "jobs": [
+            {
+              "id": 164191685214,
+              "name": "Detect code changes",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004570",
+              "startedAt": "2026-12-31T19:35:16Z",
+              "completedAt": "2026-12-31T19:35:23Z",
+              "durationSeconds": 7,
+              "queueSeconds": 3,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Compute affected plan (observe)",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164191686768,
+              "name": "Manual affected verification",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:35:15Z",
+              "completedAt": "2026-12-31T19:35:14Z",
+              "durationSeconds": -1,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164191687166,
+              "name": "Manual benchmark (B10)",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:35:15Z",
+              "completedAt": "2026-12-31T19:35:14Z",
+              "durationSeconds": -1,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164191687576,
+              "name": "Manual stack regression",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:35:15Z",
+              "completedAt": "2026-12-31T19:35:14Z",
+              "durationSeconds": -1,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164191751580,
+              "name": "Frontend quality, smoke tests, and build",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004571",
+              "startedAt": "2026-12-31T19:35:29Z",
+              "completedAt": "2026-12-31T19:41:13Z",
+              "durationSeconds": 344,
+              "queueSeconds": 16,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 30
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 5
+                },
+                {
+                  "name": "Verify frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 130
+                },
+                {
+                  "name": "Report frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Assert frontend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Build frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run Playwright smoke tests",
+                  "conclusion": "success",
+                  "durationSeconds": 164
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164191751606,
+              "name": "Backend tests and package",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004572",
+              "startedAt": "2026-12-31T19:35:25Z",
+              "completedAt": "2026-12-31T19:45:16Z",
+              "durationSeconds": 591,
+              "queueSeconds": 12,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run backend verification (tests, coverage, jar)",
+                  "conclusion": "success",
+                  "durationSeconds": 576
+                },
+                {
+                  "name": "Report backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Assert backend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Assert backend jar",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        },
+        "53027729155": {
+          "workflow": "CI",
+          "runId": "53027729155",
+          "title": "CI",
+          "event": "workflow_dispatch",
+          "branch": "feat/nx-unified-engineering-613",
+          "headSha": "8124a42437fa9fc9d759db73c0ff5dd6d201a7e1",
+          "conclusion": "success",
+          "url": "https://github.com/lautung/lingshu-oa/actions/runs/53027729155",
+          "createdAt": "2026-12-31T19:45:37Z",
+          "wallSeconds": 557,
+          "queueSeconds": 2,
+          "runnerSeconds": 861,
+          "jobs": [
+            {
+              "id": 164196294566,
+              "name": "Detect code changes",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004573",
+              "startedAt": "2026-12-31T19:45:40Z",
+              "completedAt": "2026-12-31T19:45:47Z",
+              "durationSeconds": 7,
+              "queueSeconds": 3,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Compute affected plan (observe)",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164196296416,
+              "name": "Manual benchmark (B10)",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:45:39Z",
+              "completedAt": "2026-12-31T19:45:38Z",
+              "durationSeconds": -1,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164196296553,
+              "name": "Manual affected verification",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:45:39Z",
+              "completedAt": "2026-12-31T19:45:38Z",
+              "durationSeconds": -1,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164196297044,
+              "name": "Manual stack regression",
+              "conclusion": "skipped",
+              "runnerName": null,
+              "startedAt": "2026-12-31T19:45:39Z",
+              "completedAt": "2026-12-31T19:45:38Z",
+              "durationSeconds": -1,
+              "queueSeconds": 2,
+              "steps": []
+            },
+            {
+              "id": 164196359658,
+              "name": "Frontend quality, smoke tests, and build",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004574",
+              "startedAt": "2026-12-31T19:45:57Z",
+              "completedAt": "2026-12-31T19:51:07Z",
+              "durationSeconds": 310,
+              "queueSeconds": 20,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Initialize containers",
+                  "conclusion": "success",
+                  "durationSeconds": 26
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run npm ci",
+                  "conclusion": "success",
+                  "durationSeconds": 4
+                },
+                {
+                  "name": "Verify frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 114
+                },
+                {
+                  "name": "Report frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload frontend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Assert frontend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Build frontend",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run Playwright smoke tests",
+                  "conclusion": "success",
+                  "durationSeconds": 145
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 1
+                },
+                {
+                  "name": "Stop containers",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            },
+            {
+              "id": 164196359661,
+              "name": "Backend tests and package",
+              "conclusion": "success",
+              "runnerName": "GitHub Actions 1000004575",
+              "startedAt": "2026-12-31T19:45:49Z",
+              "completedAt": "2026-12-31T19:54:56Z",
+              "durationSeconds": 547,
+              "queueSeconds": 12,
+              "steps": [
+                {
+                  "name": "Set up job",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Install root engineering dependencies (Nx)",
+                  "conclusion": "success",
+                  "durationSeconds": 2
+                },
+                {
+                  "name": "Run backend verification (tests, coverage, jar)",
+                  "conclusion": "success",
+                  "durationSeconds": 526
+                },
+                {
+                  "name": "Report backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Upload backend coverage",
+                  "conclusion": "success",
+                  "durationSeconds": 3
+                },
+                {
+                  "name": "Assert backend coverage report",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Assert backend jar",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Write CI summary",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                },
+                {
+                  "name": "Complete job",
+                  "conclusion": "success",
+                  "durationSeconds": 0
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

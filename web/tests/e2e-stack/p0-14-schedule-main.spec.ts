@@ -5,7 +5,7 @@ import { test, expect } from './helpers/fixtures'
 import { ApiFailure, poll, type Oracle } from './helpers/oracle'
 import { runCleanup } from '../helpers/cleanup'
 import { randomToken } from './helpers/stack'
-import { rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { rowAcrossPages, uiLoginByApiExpectWork, uiLogout } from './helpers/ui'
 
 /**
  * P0-14（#392）：W5 日程会议主路径的桌面闭环（ADR 0080）。
@@ -174,7 +174,7 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
     const bobId = await oracle.userId('admin', 'bob')
 
     // ---- alice：UI 新建带需审批会议室的日程，邀请 bob ----
-    await uiLoginExpectWork(page, 'alice')
+    await uiLoginByApiExpectWork(page, 'alice')
     await page.goto('/work/my-schedule')
     await createEventViaUi(page, {
       title,

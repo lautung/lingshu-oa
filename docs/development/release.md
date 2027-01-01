@@ -41,10 +41,14 @@
    ```
 
 6. `release.yml` 依次校验「标签提交在 `main` 上」与「标签 = `web/package.json` 版本 = 父 POM `<revision>`」，
-   三者任一不等即失败，构建并推送 `ghcr.io/lautung/lingshu-oa-server:<X.Y.Z>`、
-   `ghcr.io/lautung/lingshu-oa-web:<X.Y.Z>`，最后建 GitHub Release。
-   两个镜像都是 `linux/amd64` + `linux/arm64` 的 manifest list（ADR 0084）。
-   部署侧用法见 [生产部署](../deployment/production.md)。
+   三者任一不等即失败；`validate` job 只构建一次 jar + dist 并生成带校验和/版本/提交/运行来源的
+   `release-artifacts` manifest（`scripts/release-artifact-manifest.mjs`）；`publish` job 在下发镜像前
+   先运行 `scripts/release-artifact-verify.mjs --assemble` 校验并拒绝外部 PR、跨运行、缺失或篡改产物，
+   再以 `Dockerfile.runtime` 直接装配同一轮已验证的 jar/dist 推送 `ghcr.io/lautung/lingshu-oa-server:<X.Y.Z>`、
+   `ghcr.io/lautung/lingshu-oa-web:<X.Y.Z>`，最后建 GitHub Release（#613 T17、ADR 0109）。
+   两个镜像都是 `linux/amd64` + `linux/arm64` 的 manifest list（ADR 0084）。源码构建路径
+   （`docker compose build` / `docker build -f server/lingshu-oa-server/Dockerfile` / `web/Dockerfile`）
+   保持不变，可独立排障或回退。部署侧用法见 [生产部署](../deployment/production.md)。
 
    镜像内 `META-INF/maven/com.lautung.lingshu/lingshu-oa-server/pom.properties` 的 `version`
    与 tag 一致（flatten 插件把 `${revision}` 拍平成具体版本），排查线上问题时不会再看到 SNAPSHOT。

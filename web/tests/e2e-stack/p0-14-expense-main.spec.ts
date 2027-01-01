@@ -9,7 +9,7 @@ import {
   confirmMessageBox,
   decide,
   rowAcrossPages,
-  uiLoginExpectWork,
+  uiLoginByApiExpectWork,
   uiLogout,
 } from './helpers/ui'
 
@@ -90,7 +90,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   const reason = marker('报销主路径')
 
   // ---------------- alice：新建草稿（事由 + 明细 + 发票） ----------------
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await page.goto('/work/my-expense')
   await expect(page.getByRole('heading', { name: '我的报销单' })).toBeVisible()
   await page.getByRole('button', { name: '新建报销' }).click()
@@ -185,7 +185,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
 
   // ---------------- bob：查看摘要与附件后拒绝 ----------------
   await uiLogout(page)
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await clickWorkItem(page, TEMPLATE_NAME)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
   // 摘要文本来自提交快照（formShowData），在表单信息区可见。
@@ -201,7 +201,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
 
   // ---------------- alice：改明细与发票后重提 ----------------
   await uiLogout(page)
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await page.goto('/work/my-expense')
   const rejectedRow = await claimRow(page, reason)
   await expect(rejectedRow).toBeVisible()
@@ -237,7 +237,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
 
   // ---------------- bob：通过 ----------------
   await uiLogout(page)
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await clickWorkItem(page, TEMPLATE_NAME)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
   await decide(page, '通过')
@@ -251,7 +251,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
 
   // ---------------- 管理员：台账核对 + 付款登记 ----------------
   await uiLogout(page)
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
   await page.goto('/business/expense/ledger')
   await expect(page.getByRole('heading', { name: '报销台账' })).toBeVisible()
 

@@ -1,7 +1,7 @@
 import { test, expect } from './helpers/fixtures'
 import { demoTemplate } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { clickWorkItem, decide, openWorkList, uiLoginExpectWork } from './helpers/ui'
+import { clickWorkItem, decide, openWorkList, uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P0-5（#121）：bob 拒绝路径，状态与列表随之变化。对应 GLOSSARY「处理审批」与
@@ -13,7 +13,7 @@ test('bob 拒绝一条审批，双视角状态一致', async ({ page, oracle }) 
   const reason = marker('拒绝路径')
   const processId = await oracle.startApproval('alice', template, reason)
 
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await openWorkList(page, '待处理')
   await clickWorkItem(page, reason)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()

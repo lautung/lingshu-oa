@@ -2,7 +2,7 @@ import { test, expect } from './helpers/fixtures'
 import { cleanupAll, runCleanup } from '../helpers/cleanup'
 import type { Oracle } from './helpers/oracle'
 import { randomToken } from './helpers/stack'
-import { uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { uiLoginByApiExpectWork, uiLogout } from './helpers/ui'
 
 /**
  * P0-15（#395）：W5 文档知识库主路径闭环（ADR 0081）。
@@ -27,7 +27,7 @@ test('W5 文档知识库主路径：建空间 → 目录与图文草稿/附件/�
   let testError: unknown
   try {
     // 1. 管理员登录，在 /business/kb/spaces 新建 RESTRICTED 空间并指定 admin 为管理员
-    await uiLoginExpectWork(page, 'admin', PASSWORD)
+    await uiLoginByApiExpectWork(page, 'admin', PASSWORD)
     await page.goto('/business/kb/spaces')
     await expect(page.getByRole('heading', { name: '知识空间管理' })).toBeVisible()
 
@@ -136,7 +136,7 @@ test('W5 文档知识库主路径：建空间 → 目录与图文草稿/附件/�
 
     // alice 登录并直接访问 /work/kb?docId=docId，核对已发布文档与附件可见
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'alice', PASSWORD)
+    await uiLoginByApiExpectWork(page, 'alice', PASSWORD)
     await page.goto(`/work/kb?docId=${docId}`)
     await expect(page.locator('.kb-detail-title')).toContainText(docTitle)
     await expect(page.locator('.kb-doc-body')).toContainText('W5 知识库正文内容')
@@ -144,7 +144,7 @@ test('W5 文档知识库主路径：建空间 → 目录与图文草稿/附件/�
 
     // 4. admin 重新登录：同空间移动 目录A 到 目录B 下
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'admin', PASSWORD)
+    await uiLoginByApiExpectWork(page, 'admin', PASSWORD)
     await page.goto(`/work/kb?docId=${docId}`)
     await expect(page.locator('.kb-detail-title')).toContainText(docTitle)
 

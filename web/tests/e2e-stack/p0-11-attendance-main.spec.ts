@@ -14,7 +14,7 @@ import {
 } from './helpers/attendance'
 import { poll } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { clickWorkItem, decide, uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { clickWorkItem, decide, uiLoginByApiExpectWork, uiLogout } from './helpers/ui'
 
 /**
  * P0-11（#284）：W3 出口判据的桌面主路径（ADR 0073）。
@@ -34,7 +34,7 @@ test('桌面主路径：打卡 → 请假审批 → 余额扣减 → 月统计',
       await oracle.repairAttendance('admin', user.userId, leaveDate)
     }
 
-    await uiLoginExpectWork(page, user.username)
+    await uiLoginByApiExpectWork(page, user.username)
     await punchViaUi(page, 'in')
     await punchViaUi(page, 'out')
 
@@ -63,7 +63,7 @@ test('桌面主路径：打卡 → 请假审批 → 余额扣减 → 月统计',
     expect(processId, '提交应发起业务审批').toBeTruthy()
 
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'bob')
+    await uiLoginByApiExpectWork(page, 'bob')
     await clickWorkItem(page, ATTENDANCE_LEAVE_TEMPLATE)
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
     await decide(page, '通过')
@@ -86,7 +86,7 @@ test('桌面主路径：打卡 → 请假审批 → 余额扣减 → 月统计',
 
     // 月统计页：真 UI 看到该用户的年假天数与实出勤。
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/business/attendance/stat')
     await expect(page.getByRole('heading', { name: '月度统计' })).toBeVisible()
 

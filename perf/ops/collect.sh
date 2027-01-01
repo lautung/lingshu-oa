@@ -19,8 +19,8 @@ esac
 OUT=perf/results
 mkdir -p "$OUT"
 
-# 慢 SQL（restore.sh 按轮命名的日志仍在 mysql 容器里）；文件名经参数传入，避免拼进 sh -c。
-docker compose exec -T mysql sh -c 'cat "/var/lib/mysql/$1" 2>/dev/null' sh "slow-${LABEL}.log" \
+# 慢 SQL（restore.sh 按轮命名的日志仍在 postgres 数据卷的 log/ 下）；文件名经参数传入，避免拼进 sh -c。
+docker compose exec -T postgres sh -c 'cat "/var/lib/postgresql/data/log/$1" 2>/dev/null' sh "slow-${LABEL}.log" \
   > "$OUT/slow-${LABEL}.log" || echo "（无 ${LABEL} 慢日志）" > "$OUT/slow-${LABEL}.log"
 
 # GC 日志（多轮共用一个容器，按时间窗口在分析期切分；此处抓当前全部）

@@ -156,7 +156,7 @@ class SysRoleServiceImplTest {
     void doAssignRewritesRolesAndInvalidatesTheUser() {
         SysUser target = new SysUser();
         target.setId(7L);
-        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        when(userRepository.findByIdInScopeForUpdate(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
         when(roleRepository.findByIds(List.of(1L, 2L))).thenReturn(List.of(role(1L), role(2L)));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
@@ -175,7 +175,7 @@ class SysRoleServiceImplTest {
     void doAssignRejectsAnUnknownRoleWithoutTouchingAssignments() {
         SysUser target = new SysUser();
         target.setId(7L);
-        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        when(userRepository.findByIdInScopeForUpdate(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
         when(roleRepository.findByIds(List.of(1L, 999999L))).thenReturn(List.of(role(1L)));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
@@ -195,7 +195,7 @@ class SysRoleServiceImplTest {
     void doAssignDoesNotQueryRolesWhenOnlyNullElementsAreSubmitted() {
         SysUser target = new SysUser();
         target.setId(7L);
-        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        when(userRepository.findByIdInScopeForUpdate(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
         request.setRoleIdList(Arrays.asList(null, null));
@@ -211,7 +211,7 @@ class SysRoleServiceImplTest {
     void doAssignTreatsAMissingRoleListAsClearingAssignments() {
         SysUser target = new SysUser();
         target.setId(7L);
-        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        when(userRepository.findByIdInScopeForUpdate(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
 
@@ -226,7 +226,7 @@ class SysRoleServiceImplTest {
     @Test
     void doAssignRejectsOutOfScopeTargetBeforeRoleValidationOrWrites() {
         DataScope scope = DataScope.of(Set.of(10L), 7L);
-        when(userRepository.findByIdInScope(99L, scope)).thenReturn(Optional.empty());
+        when(userRepository.findByIdInScopeForUpdate(99L, scope)).thenReturn(Optional.empty());
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(99L);
         request.setRoleIdList(List.of(999999L));

@@ -36,4 +36,18 @@ public class SysRoleRepository extends CrudRepository<SysRoleMapper, SysRole> {
         }
         return list(new LambdaQueryWrapper<SysRole>().in(SysRole::getId, ids));
     }
+
+    /**
+     * 角色行锁读（{@code FOR UPDATE}）：并发整体替换角色菜单/成员时按角色串行化。
+     * 调用方须保证它是事务内第一条 DB 查询（CODING_STANDARDS「获锁前无非锁读」；
+     * PostgreSQL READ COMMITTED 下后续查询按提交后的最新行重算）。
+     */
+    public SysRole findByIdForUpdate(Long id) {
+        if (id == null) {
+            return null;
+        }
+        return baseMapper.selectOne(new LambdaQueryWrapper<SysRole>()
+                .eq(SysRole::getId, id)
+                .last("FOR UPDATE"));
+    }
 }

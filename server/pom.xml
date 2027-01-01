@@ -48,13 +48,13 @@
         <mybatis-plus.version>3.5.19</mybatis-plus.version>
         <sa-token.version>1.46.0</sa-token.version>
         <springdoc.version>3.3.1</springdoc.version>
-        <aws-sdk.version>2.61.7</aws-sdk.version>
+        <aws-sdk.version>2.61.8</aws-sdk.version>
         <jacoco.version>0.8.16</jacoco.version>
         <archunit.version>1.5.1</archunit.version>
         <hutool.version>5.8.48</hutool.version>
         <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
-        <checkstyle.version>14.5.0</checkstyle.version>
-        <flatten-maven-plugin.version>1.10.1</flatten-maven-plugin.version>
+        <checkstyle.version>14.6.0</checkstyle.version>
+        <flatten-maven-plugin.version>1.10.2</flatten-maven-plugin.version>
     </properties>
 
     <dependencyManagement>

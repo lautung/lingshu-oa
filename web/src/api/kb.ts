@@ -10,6 +10,7 @@ import {
   type KbDocTreeNode,
   type KbDocUpdatePayload,
   type KbDocVersionComparePayload,
+  type KbDocVersionDetail,
   type KbDocVersionDiff,
   type KbDocVersionRecord,
   type KbFolderSavePayload,
@@ -215,6 +216,44 @@ export function listDocVersions(docId: number): Promise<KbDocVersionRecord[]> {
     url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/versions`,
     method: 'get',
   }).then((res) => res.data ?? [])
+}
+
+/** 文档版本详情（#649，ADR 0110）：标题 / 已消毒正文 / 图片 id / 版本自有附件行；需可读且有效角色 ≥ EDIT。 */
+export function getDocVersion(docId: number, versionNo: number): Promise<KbDocVersionDetail> {
+  return request<KbDocVersionDetail>({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/versions/${encodeURIComponent(String(versionNo))}`,
+    method: 'get',
+  }).then((res) => res.data)
+}
+
+/** 任意两版对比（#649，ADR 0110）：标题差异 + 正文块级 ops + 图片 / 附件差异；需可读且有效角色 ≥ EDIT。 */
+export function diffDocVersions(
+  docId: number,
+  fromVersionNo: number,
+  toVersionNo: number,
+): Promise<KbDocVersionDiff> {
+  return request<KbDocVersionDiff>({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/versions/diff`,
+    method: 'get',
+    params: { from: fromVersionNo, to: toVersionNo },
+  }).then((res) => res.data)
+}
+
+/** 版本快照自有附件行的业务键（ADR 0110「版本持有自己的行」）：business_id 是 kb_doc_version.id。 */
+export const KB_DOC_VERSION_ATTACHMENT_BUSINESS_TYPE = 'kb.doc.version'
+
+/**
+ * 历史附件下载凭证（#649）：业务键 kb.doc.version + 版本行 id。服务端每次按当前权限重新鉴权
+ * （撤权 / 归档 / 删除后 205），客户端不缓存、不复用当前文档附件的凭证。
+ */
+export function getVersionAttachmentDownloadUrl(
+  versionRowId: number,
+  attachmentId: number,
+): Promise<string> {
+  return request<{ downloadUrl: string }>({
+    url: `/admin/attachments/businesses/${encodeURIComponent(KB_DOC_VERSION_ATTACHMENT_BUSINESS_TYPE)}/${encodeURIComponent(String(versionRowId))}/${encodeURIComponent(String(attachmentId))}/download-url`,
+    method: 'post',
+  }).then((res) => res.data.downloadUrl)
 }
 
 /** 「本地未保存草稿 vs 当前内容」差异（#648，ADR 0110，D7）：保存冲突后调用，不写任何数据。 */

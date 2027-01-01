@@ -506,23 +506,7 @@
       </el-table>
     </el-drawer>
 
-    <!-- 版本历史抽屉（#648，ADR 0110）：本票只做列表的最小渲染；对比视图与恢复是 T09/T10 -->
-    <el-drawer v-model="versionsDrawerOpen" title="版本历史" size="520px" destroy-on-close>
-      <p v-if="versionsError" role="alert" class="kb-versions-error">
-        {{ versionsError }}
-        <el-button link type="primary" @click="openVersionHistory">重试</el-button>
-      </p>
-      <el-table v-loading="loadingVersions" :data="versions" empty-text="暂无版本" stripe>
-        <el-table-column label="版本" width="80" align="center">
-          <template #default="{ row }">V{{ row.versionNo }}</template>
-        </el-table-column>
-        <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
-        <el-table-column label="编辑人" width="100" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.editorName || row.editorId }}</template>
-        </el-table-column>
-        <el-table-column prop="publishTime" label="时间" width="160" />
-      </el-table>
-    </el-drawer>
+    <KbDocVersionPanel v-if="docDetail?.canEdit" :history="history" />
   </div>
 </template>
 
@@ -536,6 +520,9 @@ import {
   createFolder,
   diffDocAgainstCurrent,
   fetchKbImageBlob,
+  getDocVersion,
+  diffDocVersions,
+  getVersionAttachmentDownloadUrl,
   getDocAttachmentDownloadUrl,
   getDocDetail,
   getSpaceTree,
@@ -566,6 +553,7 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import QuillEditor from '@/richtext/QuillEditor.vue'
 import KbDocAttachments from './KbDocAttachments.vue'
+import KbDocVersionPanel from './KbDocVersionPanel.vue'
 import { KB_IMAGE_PATH } from '@/richtext/rich-images'
 import SafeRichText from '@/richtext/SafeRichText.vue'
 import {
@@ -612,6 +600,9 @@ const kb = createKbWork({
   getDocAttachmentDownloadUrl,
   removeDocAttachment,
   listDocVersions,
+  getDocVersion,
+  diffDocVersions,
+  getVersionAttachmentDownloadUrl,
   diffDocAgainstCurrent,
   confirm: (message, title) =>
     ElMessageBox.confirm(message, title, { type: 'warning' })
@@ -647,10 +638,7 @@ const {
   searchActive,
   searchResults,
   docConflict,
-  versions,
-  loadingVersions,
-  versionsError,
-  versionsDrawerOpen,
+  history,
   currentSpace,
   canEditSpace,
   canManageMembers,
@@ -930,18 +918,17 @@ async function handleRemoveMember(row: KbMemberRecord) {
   await reloadMembers()
 }
 
-watch(
-  () => route.query.docId,
-  (next) => {
-    const id = parseQueryDocId(next)
-    if (id != null && docDetail.value?.id !== id) {
-      void openDocByQuery(id)
-    }
-  },
-)
+watch([() => route.query.docId, () => route.query.version], ([next, version]) => {
+  const id = parseQueryDocId(next)
+  if (id != null) {
+    void openDocByQuery(id, parseQueryDocId(version))
+  } else {
+    history.close()
+  }
+})
 
 onMounted(async () => {
-  await init(parseQueryDocId(route.query.docId))
+  await init(parseQueryDocId(route.query.docId), parseQueryDocId(route.query.version))
 })
 </script>
 
@@ -1211,12 +1198,6 @@ onMounted(async () => {
 .kb-diff-op--insert ins,
 .kb-diff-op--delete del {
   text-decoration: none;
-}
-
-.kb-versions-error {
-  margin: 0 0 12px;
-  font-size: 13px;
-  color: var(--ls-danger);
 }
 
 @media (max-width: 900px) {

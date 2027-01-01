@@ -1,3 +1,4 @@
+import { createKbVersionHistory, resolveStaleVersionOpen } from './kb-version'
 import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
 import { AttachmentUploadError } from '@/utils/attachments'
 import { computed, reactive, ref } from 'vue'
@@ -135,6 +136,13 @@ export interface KbDocDiffOp {
   blocks: string[]
 }
 
+/** 版本对比中的文件差异分组（#649，ADR 0110）：新增 / 删除 / 未变三组。 */
+export interface KbDocFileDiff<T> {
+  added: T[]
+  removed: T[]
+  unchanged: T[]
+}
+
 /** 版本对比结果：任意两版对比与「本地未保存草稿 vs 当前内容」冲突对比共用同一形状。 */
 export interface KbDocVersionDiff {
   fromVersionNo: number
@@ -143,9 +151,31 @@ export interface KbDocVersionDiff {
   fromTitle?: string | null
   toTitle?: string | null
   ops: KbDocDiffOp[]
+  /** 图片差异（#649）：按 kb_image.id 比较；仅任意两版对比返回。 */
+  imageDiff?: KbDocFileDiff<number>
+  /**
+   * 附件差异（#649）：按 object_key 判定同一文件；项的 id 是该版本自有的 kb.doc.version 行 id，
+   * 下载走业务键 kb.doc.version + 版本行 id；仅任意两版对比返回。
+   */
+  attachmentDiff?: KbDocFileDiff<KbDocAttachmentRecord>
   /** 仅冲突对比返回：文档当前版本号与最新编辑基线（再次保存必须改用它作 baseRevision）。 */
   currentVersionNo?: number
   revision?: number
+}
+
+/** 知识文档版本详情（#649，ADR 0110）：标题 / 已消毒正文 / 图片 id / 版本自有附件行。 */
+export interface KbDocVersionDetail {
+  id: number
+  versionNo: number
+  docId: number
+  title: string
+  content?: string | null
+  imageIds: number[]
+  attachments: KbDocAttachmentRecord[]
+  editorId: number
+  editorName?: string | null
+  publishTime?: string | null
+  changeNote?: string | null
 }
 
 export interface KbDocVersionComparePayload {
@@ -420,6 +450,9 @@ export interface KbWorkAdapter {
   removeDocAttachment(docId: number, attachmentId: number): Promise<void>
   /** 文档版本列表（最新在前）；#648，ADR 0110。 */
   listDocVersions(docId: number): Promise<KbDocVersionRecord[]>
+  getDocVersion(docId: number, version: number): Promise<KbDocVersionDetail>
+  diffDocVersions(docId: number, from: number, to: number): Promise<KbDocVersionDiff>
+  getVersionAttachmentDownloadUrl(rowId: number, attachmentId: number): Promise<string>
   /** 「本地未保存草稿 vs 当前内容」差异；#648，ADR 0110。 */
   diffDocAgainstCurrent(
     docId: number,
@@ -488,10 +521,14 @@ export function createKbWork(adapter: KbWorkAdapter) {
   const searchResults = ref<KbDocTreeNode[]>([])
   // #648（ADR 0110）：编辑基线冲突态与版本历史抽屉
   const docConflict = ref<KbDocConflictState | null>(null)
-  const versions = ref<KbDocVersionRecord[]>([])
-  const loadingVersions = ref(false)
-  const versionsError = ref('')
-  const versionsDrawerOpen = ref(false)
+  const history = createKbVersionHistory({
+    listVersions: adapter.listDocVersions,
+    getVersion: (id, version) => adapter.getDocVersion(id, version),
+    diffVersions: adapter.diffDocVersions,
+    getAttachmentDownloadUrl: adapter.getVersionAttachmentDownloadUrl,
+    notify: adapter.notify,
+    openUrl: adapter.openUrl,
+  })
 
   const currentSpace = computed(
     () => spaces.value.find((space) => space.id === currentSpaceId.value) ?? null,
@@ -516,7 +553,6 @@ export function createKbWork(adapter: KbWorkAdapter) {
   let attachmentUploadSequence = 0
   let attachmentDownloadSequence = 0
   let attachmentRemoveSequence = 0
-  let versionsSequence = 0
   let conflictDiffSequence = 0
   let selectionEpoch = 0
   let editRevision = 0
@@ -535,17 +571,13 @@ export function createKbWork(adapter: KbWorkAdapter) {
     attachmentUploadSequence += 1
     attachmentDownloadSequence += 1
     attachmentRemoveSequence += 1
-    versionsSequence += 1
+    history.close()
     conflictDiffSequence += 1
     loadingTree.value = false
     loadingDoc.value = false
     savingDoc.value = false
     uploadingImage.value = false
     uploadingAttachment.value = false
-    loadingVersions.value = false
-    versions.value = []
-    versionsError.value = ''
-    versionsDrawerOpen.value = false
   }
 
   function clearSelectionState(): void {
@@ -748,7 +780,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     return true
   }
 
-  async function openDocByQuery(docId: number): Promise<boolean> {
+  async function openDocByQuery(docId: number, version: number | null = null): Promise<boolean> {
     if (editingDoc.value && isDirty.value) {
       const epoch = selectionEpoch
       const revision = editRevision
@@ -789,6 +821,14 @@ export function createKbWork(adapter: KbWorkAdapter) {
         }
       }
       selectedNode.value = findTreeNode(treeNodes.value, detail.id)
+      const decision = resolveStaleVersionOpen(detail, version)
+      if (decision.kind === 'stale') adapter.notify('warning', decision.notice)
+      if (
+        decision.kind === 'history' &&
+        (await history.open(detail.id, decision.currentVersionNo))
+      ) {
+        await history.viewVersion(decision.requestedVersionNo)
+      }
       return true
     } catch (error) {
       if (sequence === detailSequence && epoch === selectionEpoch) {
@@ -1038,27 +1078,8 @@ export function createKbWork(adapter: KbWorkAdapter) {
   async function openVersionHistory(): Promise<boolean> {
     const target = currentDocumentTarget()
     if (!target) return false
-    const sequence = ++versionsSequence
-    versionsDrawerOpen.value = true
-    loadingVersions.value = true
-    versionsError.value = ''
-    try {
-      const list = (await adapter.listDocVersions(target.docId)) || []
-      if (sequence !== versionsSequence || !matchesDocumentTarget(target)) return false
-      versions.value = list
-      return true
-    } catch (error) {
-      if (sequence === versionsSequence && matchesDocumentTarget(target)) {
-        versionsError.value = failureMessage(error) || '版本历史加载失败'
-      }
-      return false
-    } finally {
-      if (sequence === versionsSequence) loadingVersions.value = false
-    }
-  }
-
-  function closeVersionHistory(): void {
-    versionsDrawerOpen.value = false
+    if (!docDetail.value?.canEdit) return false
+    return history.open(target.docId, docDetail.value.currentVersion ?? 0)
   }
 
   async function publishDoc(): Promise<boolean> {
@@ -1225,10 +1246,13 @@ export function createKbWork(adapter: KbWorkAdapter) {
     }
   }
 
-  async function init(queryDocId: number | null = null): Promise<void> {
+  async function init(
+    queryDocId: number | null = null,
+    version: number | null = null,
+  ): Promise<void> {
     await loadSpaces()
     if (queryDocId != null) {
-      await openDocByQuery(queryDocId)
+      await openDocByQuery(queryDocId, version)
     }
   }
 
@@ -1253,10 +1277,11 @@ export function createKbWork(adapter: KbWorkAdapter) {
     searchActive,
     searchResults,
     docConflict,
-    versions,
-    loadingVersions,
-    versionsError,
-    versionsDrawerOpen,
+    history,
+    versions: history.versions,
+    loadingVersions: history.loadingVersions,
+    versionsError: history.versionsError,
+    versionsDrawerOpen: history.isOpen,
     currentSpace,
     canEditSpace,
     canManageMembers,
@@ -1277,7 +1302,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     loadLatestDocVersion,
     discardLocalChanges,
     openVersionHistory,
-    closeVersionHistory,
+    closeVersionHistory: history.close,
     publishDoc,
     withdrawDoc,
     deleteDoc,

@@ -275,6 +275,22 @@ describe('kb work controller', () => {
     expect(h.kb.docDetail.value?.id).toBe(301)
   })
 
+  it('opens stale links only for editors and never requests history for readers', async () => {
+    const h = kbHarness()
+    h.adapter.getDocVersion = vi.fn(async () => ({ versionNo: 1 }))
+    await h.ready()
+    h.adapter.getDocDetail.mockResolvedValue(kbDetail(200, { currentVersion: 2, canEdit: false }))
+    await h.kb.openDocByQuery(200, 1)
+    expect(h.adapter.notify).toHaveBeenCalledWith('warning', '版本已更新，已为你打开当前版本 V2')
+    expect(h.adapter.listDocVersions).not.toHaveBeenCalled()
+    h.adapter.getDocDetail.mockResolvedValue(kbDetail(200, { currentVersion: 2, canEdit: true }))
+    await h.kb.openDocByQuery(200, 2)
+    expect(h.adapter.getDocVersion).not.toHaveBeenCalled()
+    await h.kb.openDocByQuery(200, 1)
+    expect(h.adapter.getDocVersion).toHaveBeenCalledWith(200, 1)
+    expect(h.kb.history.selected.value.versionNo).toBe(1)
+  })
+
   it('opens a query doc in its own space and selects it in the loaded tree', async () => {
     const h = kbHarness({
       spaces: [kbSpace(1), kbSpace(2)],
@@ -1324,6 +1340,76 @@ describe('kb views', () => {
     expect(wrapper.text()).toContain('知识空间管理')
     expect(wrapper.text()).toContain('工程知识库')
     expect(wrapper.text()).toContain('全员只读')
+  })
+
+  it.each([true, false])('mounts a version link with canEdit=%s', async (canEdit) => {
+    ensureDomApis()
+    const requests = []
+    http = installHttp(({ url }) => {
+      requests.push(url)
+      if (url.endsWith('/spaces')) return ok([kbSpace(1)])
+      if (url.endsWith('/tree')) return ok([kbNode(200, { canEdit })])
+      if (url.endsWith('/versions')) return ok([{ versionNo: 2 }, { versionNo: 1 }])
+      if (url.endsWith('/versions/diff'))
+        return ok({
+          titleChanged: true,
+          fromTitle: '旧标题',
+          toTitle: '新标题',
+          ops: [
+            { type: 'delete', blocks: ['旧段'] },
+            { type: 'insert', blocks: ['新段'] },
+          ],
+          imageDiff: { added: [91], removed: [], unchanged: [] },
+          attachmentDiff: { removed: [{ id: 11, fileName: '旧.pdf' }], added: [], unchanged: [] },
+        })
+      if (url.includes('/versions/'))
+        return ok({
+          id: 32,
+          versionNo: Number(url.at(-1)),
+          content: '<p>历史正文</p>',
+          attachments: [],
+        })
+      return ok(kbDetail(200, { canEdit, currentVersion: 2 }))
+    })
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb?docId=200&version=1')
+    const wrapper = mount(KbWorkView, {
+      global: { plugins: [pinia, router, ElementPlus], directives: { loading: {}, hasPermi } },
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.findAll('button').some((button) => button.text() === '版本历史')).toBe(canEdit)
+    if (!canEdit) {
+      expect(requests.some((url) => url.includes('/versions'))).toBe(false)
+      return
+    }
+    expect(wrapper.text()).toContain('历史正文')
+    const click = async (label) => {
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text() === label)
+        .trigger('click')
+      await flushPromises()
+    }
+    await click('返回列表')
+    await click('对比版本')
+    await click('开始对比')
+    expect(wrapper.find('[aria-label="并排对比"]').exists()).toBe(true)
+    for (const text of [
+      '旧标题',
+      '新标题',
+      '已删除',
+      '新增',
+      '旧段',
+      '新段',
+      '图片 #91',
+      '旧.pdf',
+    ]) {
+      expect(wrapper.text()).toContain(text)
+    }
+    await click('行内')
+    expect(wrapper.find('[aria-label="行内对比"]').text()).toContain('旧段')
   })
 
   it('mounts work kb view, loads space tree and shows admin member button', async () => {

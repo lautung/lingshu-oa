@@ -168,6 +168,28 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope).last("FOR UPDATE")));
     }
 
+    /**
+     * 角色成员整体替换的首条锁定读：按 id 升序锁受影响用户（请求用户 ∪ 角色当前活跃成员）。
+     * 调用方随后按同一全局锁序锁 sys_role 再写关系行（#639 review）。
+     */
+    public List<Long> lockAffectedUserIdsForRoleReplacement(Long roleId, Collection<Long> requestedUserIds) {
+        if (roleId == null) {
+            return List.of();
+        }
+        return baseMapper.lockAffectedUserIdsForRoleReplacement(roleId,
+                requestedUserIds == null ? List.of() : requestedUserIds);
+    }
+
+    /**
+     * 删除角色的首条锁定读：按 id 升序锁受影响用户（这些角色当前的活跃成员）。
+     */
+    public List<Long> lockMemberUserIdsForRoles(Collection<Long> roleIds) {
+        if (roleIds == null || roleIds.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.lockMemberUserIdsForRoles(roleIds);
+    }
+
     LambdaQueryWrapper<SysUser> buildScopedIdQuery(Long id, DataScope scope) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getId, id);

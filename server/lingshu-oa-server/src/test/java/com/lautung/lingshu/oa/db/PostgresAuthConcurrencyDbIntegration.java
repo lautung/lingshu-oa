@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.db;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import com.lautung.lingshu.oa.support.PostgresConcurrencySupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +14,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -46,6 +49,9 @@ class PostgresAuthConcurrencyDbIntegration {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @AfterEach
     void cleanFixtures() {
@@ -245,6 +251,132 @@ class PostgresAuthConcurrencyDbIntegration {
         assertEquals(205, afterRevoke.code());
         assertEquals(0, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + roleId
                 + " AND is_deleted = 0"));
+    }
+
+    @Test
+    void concurrentUserRoleAndRoleMemberReplacementOverlapKeepsConsistentGrantSets() throws Exception {
+        String adminToken = login("admin", PLAIN_PASSWORD);
+        long roleA = createRole(adminToken, "pgcc_cross_a", "PGCC交叉A");
+        long roleB = createRole(adminToken, "pgcc_cross_b", "PGCC交叉B");
+        long user1 = saveUser(adminToken, "pgcc_cross_u1");
+        long user2 = saveUser(adminToken, "pgcc_cross_u2");
+
+        for (int round = 0; round < 4; round++) {
+            boolean even = round % 2 == 0;
+            long[] requestedRoles = even ? new long[] {roleA, roleB} : new long[] {roleA};
+            List<Outcome> outcomes = new CopyOnWriteArrayList<>();
+            List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(List.of(
+                    () -> outcomes.add(performAssignUserRoles(adminToken, user1, requestedRoles)),
+                    () -> outcomes.add(performAssignRoleUsers(adminToken, roleA, user1, user2))));
+            assertNoErrors(errors);
+            assertTrue(outcomes.stream().allMatch(outcome -> outcome.code() == 200),
+                    "并发交叉整体替换均应成功: " + outcomes);
+
+            Set<Long> expectedUser1Roles = even ? Set.of(roleA, roleB) : Set.of(roleA);
+            assertEquals(expectedUser1Roles, activeRoleIds(user1),
+                    "第 " + round + " 轮 user1 的角色集合应等于某次完整提交");
+            assertEquals(Set.of(roleA), activeRoleIds(user2),
+                    "第 " + round + " 轮 user2 的角色集合应等于某次完整提交");
+            assertEquals(Set.of(user1, user2), activeUserIds(roleA));
+            assertEquals(even ? Set.of(user1) : Set.of(), activeUserIds(roleB));
+            assertEquals(0, count("SELECT COUNT(*) FROM ("
+                    + "SELECT user_id, role_id FROM sys_user_role WHERE is_deleted = 0 "
+                    + "GROUP BY user_id, role_id HAVING COUNT(*) > 1) duplicate_pairs"),
+                    "活跃关系行不得出现重复 (user_id, role_id)");
+        }
+    }
+
+    @Test
+    void concurrentRoleRemovalAndUserRoleAssignmentSerializeWithoutDeadlockOrDuplicates()
+            throws Exception {
+        String adminToken = login("admin", PLAIN_PASSWORD);
+        for (int round = 0; round < 3; round++) {
+            long roleId = createRole(adminToken, "pgcc_rm" + round, "PGCC删除" + round);
+            long userId = saveUser(adminToken, "pgcc_rm_u" + round);
+            assertEquals(200, performAssignUserRoles(adminToken, userId, roleId).code());
+
+            List<Outcome> assignOutcomes = new CopyOnWriteArrayList<>();
+            List<Outcome> removeOutcomes = new CopyOnWriteArrayList<>();
+            List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(List.of(
+                    () -> assignOutcomes.add(performAssignUserRoles(adminToken, userId, roleId)),
+                    () -> removeOutcomes.add(performRemoveRole(adminToken, roleId))));
+            assertNoErrors(errors);
+
+            assertEquals(1, removeOutcomes.size());
+            assertEquals(200, removeOutcomes.get(0).code(), "删除角色应成功: " + removeOutcomes);
+            assertEquals(1, assignOutcomes.size());
+            Outcome assign = assignOutcomes.get(0);
+            assertTrue(assign.code() == 200
+                            || (assign.code() == 201 && "只能分配已存在的角色".equals(assign.message())),
+                    "并发赋角色只允许成功或命名拒绝: " + assign);
+            assertEquals(1, count("SELECT COUNT(*) FROM sys_role WHERE id = " + roleId
+                    + " AND is_deleted = 1"));
+            assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE role_id = " + roleId
+                    + " AND is_deleted = 0"));
+            assertEquals(0, count("SELECT COUNT(*) FROM ("
+                    + "SELECT user_id, role_id FROM sys_user_role WHERE is_deleted = 0 "
+                    + "GROUP BY user_id, role_id HAVING COUNT(*) > 1) duplicate_pairs"));
+        }
+    }
+
+    @Test
+    void removeDeptBlocksOnRowLockAsFirstQueryAndSucceedsAfterRelease() throws Exception {
+        String adminToken = login("admin", PLAIN_PASSWORD);
+        createDept(adminToken, 0, "PGCC待删部门");
+        long id = deptId("PGCC待删部门");
+
+        Outcome outcome = PostgresConcurrencySupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "sys_dept", id, "部门删除",
+                () -> performRemoveDept(adminToken, id));
+
+        assertEquals(200, outcome.code(), "获锁后部门删除应成功: " + outcome);
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_dept WHERE id = " + id + " AND is_deleted = 1"));
+    }
+
+    @Test
+    void removeRoleLocksMemberUserRowsBeforeDeletingRole() throws Exception {
+        String adminToken = login("admin", PLAIN_PASSWORD);
+        long roleId = createRole(adminToken, "pgcc_rmlock", "PGCC删锁");
+        long userId = saveUser(adminToken, "pgcc_rmlock_u");
+        assertEquals(200, performAssignUserRoles(adminToken, userId, roleId).code());
+
+        Outcome outcome = PostgresConcurrencySupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "sys_user", userId, "删除角色",
+                () -> performRemoveRole(adminToken, roleId));
+
+        assertEquals(200, outcome.code(), "获锁后删除角色应成功: " + outcome);
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_role WHERE id = " + roleId + " AND is_deleted = 1"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE role_id = " + roleId));
+    }
+
+    private Outcome performRemoveRole(String adminToken, long roleId) {
+        try {
+            return readOutcome(mockMvc.perform(delete("/admin/system/sysRole/remove/" + roleId)
+                    .header("token", adminToken)).andReturn());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Outcome performRemoveDept(String adminToken, long deptId) {
+        try {
+            return readOutcome(mockMvc.perform(delete("/admin/system/sysDept/remove/" + deptId)
+                    .header("token", adminToken)).andReturn());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private Set<Long> activeRoleIds(long userId) {
+        return Set.copyOf(jdbcTemplate.queryForList(
+                "SELECT role_id FROM sys_user_role WHERE user_id = ? AND is_deleted = 0",
+                Long.class, userId));
+    }
+
+    private Set<Long> activeUserIds(long roleId) {
+        return Set.copyOf(jdbcTemplate.queryForList(
+                "SELECT user_id FROM sys_user_role WHERE role_id = ? AND is_deleted = 0",
+                Long.class, roleId));
     }
 
     private Outcome performFindTree(String userToken) {

@@ -76,8 +76,9 @@ class PostgresIdentityDbIntegration {
 
     @Test
     void seededAdminLogsInAndReadsBackofficeOnPostgresBaseline() throws Exception {
-        assertEquals(1, jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '1' AND success = TRUE",
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM flyway_schema_history "
+                        + "WHERE version IN ('1', '2') AND success = TRUE",
                 Integer.class));
 
         String token = login("admin", PLAIN_PASSWORD);

@@ -16,6 +16,8 @@ Start every subagent with a fresh context window.
 
 Communication to and from subagents should be sparse. Communicate primarily through **context pointers**: to the spec, tickets, research notes, and previous commits. Don't duplicate information already available via pointers.
 
+**Keep the orchestrator thin.** The orchestrator reads tickets, dispatches implementer subagents, merges, reviews, and verifies; every ticket's code edits belong inside its own implementer subagent (fresh context, own worktree), even when tickets are sequential or look small. Doing tickets inline accumulates the whole spec in one context: #613 ran 18 tickets inline in a single turn (1,243 model requests, ~450k input tokens each).
+
 **Implementer subagents** run in the background. Default concurrency is **2** (user preference) — only raise it if the user asks for more in this session. **Merger subagents** run strictly one at a time: concurrent merges into the same integration worktree collide on `index.lock`.
 
 ## Steps

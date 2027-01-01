@@ -470,6 +470,71 @@ class PostgresIdentityDbIntegration {
                 + " AND is_deleted = 0"));
     }
 
+    @Test
+    void dateRangeFiltersBindTimestampsOnPostgresForUsersLoginAndOperLogs() throws Exception {
+        String token = login("admin", PLAIN_PASSWORD);
+
+        saveUser(token, "pgid_time_early", "PGID时间早", null, null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        saveUser(token, "pgid_time_late", "PGID时间晚", null, null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        jdbcTemplate.update("UPDATE sys_user SET create_time = ? WHERE username = ?",
+                Timestamp.valueOf("2026-01-01 10:00:00"), "pgid_time_early");
+        jdbcTemplate.update("UPDATE sys_user SET create_time = ? WHERE username = ?",
+                Timestamp.valueOf("2026-06-01 10:00:00"), "pgid_time_late");
+
+        mockMvc.perform(get("/admin/system/sysUser/1/10").header("token", token)
+                        .param("keyword", "pgid_time_")
+                        .param("createTimeBegin", "2026-05-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].username").value("pgid_time_late"));
+        mockMvc.perform(get("/admin/system/sysUser/1/10").header("token", token)
+                        .param("keyword", "pgid_time_")
+                        .param("createTimeEnd", "2026-02-01 00:00:00"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].username").value("pgid_time_early"));
+
+        jdbcTemplate.update("INSERT INTO sys_login_log (username, user_id, dept_id, ip, browser, os, "
+                        + "status, msg, create_time) VALUES (?, 1, NULL, ?, 'Chrome', 'Windows', 0, NULL, ?)",
+                "pgid_login_early", "203.0.113.61", Timestamp.valueOf("2026-06-02 10:00:00"));
+        jdbcTemplate.update("INSERT INTO sys_login_log (username, user_id, dept_id, ip, browser, os, "
+                        + "status, msg, create_time) VALUES (?, 1, NULL, ?, 'Chrome', 'Windows', 0, NULL, ?)",
+                "pgid_login_late", "203.0.113.62", Timestamp.valueOf("2026-06-04 10:00:00"));
+        mockMvc.perform(get("/admin/system/sysLoginLog/1/20").header("token", token)
+                        .param("username", "pgid_login_")
+                        .param("createTimeBegin", "2026-06-01 00:00:00")
+                        .param("createTimeEnd", "2026-06-03 23:59:59"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].username").value("pgid_login_early"));
+
+        for (String[] fixture : new String[][] {
+                {"pgid_oper_early", "2026-07-02 10:00:00"},
+                {"pgid_oper_late", "2026-07-04 10:00:00"}}) {
+            jdbcTemplate.update("INSERT INTO sys_oper_log (title, business_type, method, request_method, "
+                            + "oper_id, oper_name, dept_id, dept_name, oper_url, oper_ip, oper_param, "
+                            + "result_code, result_message, status, error_msg, cost_time, create_time) "
+                            + "VALUES ('PGID日期日志', 1, 'm', 'GET', 1, ?, NULL, NULL, '/x', '127.0.0.1', "
+                            + "NULL, 200, '成功', 0, NULL, 1, ?)",
+                    fixture[0], Timestamp.valueOf(fixture[1]));
+        }
+        mockMvc.perform(get("/admin/system/sysOperLog/1/20").header("token", token)
+                        .param("title", "PGID日期日志")
+                        .param("createTimeBegin", "2026-07-01 00:00:00")
+                        .param("createTimeEnd", "2026-07-03 23:59:59"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].operName").value("pgid_oper_early"));
+    }
+
     private ResultActions saveUser(String token, String username, String name, String phone, Long deptId)
             throws Exception {
         StringBuilder body = new StringBuilder("{\"username\":\"").append(username)

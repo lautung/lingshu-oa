@@ -1,6 +1,6 @@
 # 本地启动与数据库
 
-目标产品是**前端** `web/`（Vue 3.5 + Vite 8 + Element Plus + Pinia）配合后端 `server`（多模块 Maven；Spring Boot 4.1.0、JDK 21、Flowable 8.0.0 Process）。旧的 `管理端`/`员工端`/`其他` 前端不是目标产品。系统依赖（Maven、JDK 21、PostgreSQL 16（含 pgvector/pg_trgm/pg_stat_statements）、Redis）已装入环境镜像；update 脚本只刷新 `npm install` 与 `mvn -DskipTests install`。
+目标产品是**前端** `web/`（Vue 3.5 + Vite 8 + Element Plus + Pinia）配合后端 `server`（多模块 Maven；Spring Boot 4.2.1、JDK 21、Flowable 8.0.0 Process）。旧的 `管理端`/`员工端`/`其他` 前端不是目标产品。系统依赖（Maven、JDK 21、PostgreSQL 16（含 pgvector/pg_trgm/pg_stat_statements）、Redis）已装入环境镜像；update 脚本只刷新 `npm install` 与 `mvn -DskipTests install`。
 
 测试命令见 `../agents/testing.md`；Compose 演示栈见 `compose-demo.md`。
 

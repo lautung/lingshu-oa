@@ -37,7 +37,7 @@
 ```mermaid
 flowchart LR
   Browser["Web 客户端\nVue 3 / TypeScript"]
-  API["lingshu-oa-server\nSpring Boot 4.1"]
+  API["lingshu-oa-server\nSpring Boot 4.2"]
   DB[("PostgreSQL 16 + pgvector\n业务表由 Flyway 管理")]
   Engine[("Flowable 8\nACT_* / FLW_*")]
   Redis[("Redis\n权限缓存")]

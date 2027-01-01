@@ -41,11 +41,11 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
             if (query.getStatus() != null) {
                 wrapper.eq(SysOperLog::getStatus, query.getStatus());
             }
-            if (StringUtils.hasText(query.getCreateTimeBegin())) {
-                wrapper.ge(SysOperLog::getCreateTime, query.getCreateTimeBegin());
+            if (query.getCreateTimeBeginTimestamp() != null) {
+                wrapper.ge(SysOperLog::getCreateTime, query.getCreateTimeBeginTimestamp());
             }
-            if (StringUtils.hasText(query.getCreateTimeEnd())) {
-                wrapper.le(SysOperLog::getCreateTime, query.getCreateTimeEnd());
+            if (query.getCreateTimeEndTimestamp() != null) {
+                wrapper.le(SysOperLog::getCreateTime, query.getCreateTimeEndTimestamp());
             }
         }
         AuditDataScope.apply(wrapper, scope, SysOperLog::getDeptId, SysOperLog::getOperId);

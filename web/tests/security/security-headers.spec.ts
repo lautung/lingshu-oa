@@ -66,6 +66,13 @@ test('CSP 生效时主要页面无安全策略违规', async ({ page, request },
   await expect(editable).toBeVisible()
   await editable.getByRole('button', { name: '编辑' }).click()
   await expect(page.locator('#template-name')).toBeVisible()
+  // 未发布病假的种子用途是 UNKNOWN，编辑向导进入下一步前必须显式选择用途（#592）。
+  await page
+    .locator('.el-form-item')
+    .filter({ has: page.locator('label[for="template-purpose"]') })
+    .locator('.el-select__wrapper')
+    .click()
+  await page.getByRole('option', { name: '通用审批', exact: true }).click()
   await page.getByRole('button', { name: '下一步' }).click()
   await expect(page.getByRole('heading', { name: '基础组件' })).toBeVisible()
   await waitForPageSettled(page)

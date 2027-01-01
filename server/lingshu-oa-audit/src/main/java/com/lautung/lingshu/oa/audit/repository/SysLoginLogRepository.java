@@ -37,11 +37,11 @@ public class SysLoginLogRepository extends CrudRepository<SysLoginLogMapper, Sys
             if (StringUtils.hasText(query.getEvent())) {
                 wrapper.eq(SysLoginLog::getEvent, query.getEvent().trim());
             }
-            if (StringUtils.hasText(query.getCreateTimeBegin())) {
-                wrapper.ge(SysLoginLog::getCreateTime, query.getCreateTimeBegin());
+            if (query.getCreateTimeBeginTimestamp() != null) {
+                wrapper.ge(SysLoginLog::getCreateTime, query.getCreateTimeBeginTimestamp());
             }
-            if (StringUtils.hasText(query.getCreateTimeEnd())) {
-                wrapper.le(SysLoginLog::getCreateTime, query.getCreateTimeEnd());
+            if (query.getCreateTimeEndTimestamp() != null) {
+                wrapper.le(SysLoginLog::getCreateTime, query.getCreateTimeEndTimestamp());
             }
         }
         AuditDataScope.apply(wrapper, scope, SysLoginLog::getDeptId, SysLoginLog::getUserId);

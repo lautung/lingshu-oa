@@ -199,12 +199,13 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         if (StringUtils.hasText(query.getKeyword())) {
             wrapper.like(SysUser::getUsername, query.getKeyword());
         }
-        // main 既有的时间范围过滤不在客户端使用，但属于公开 API 面，保留语义（#260 回归修复）。
-        if (StringUtils.hasText(query.getCreateTimeBegin())) {
-            wrapper.ge(SysUser::getCreateTime, query.getCreateTimeBegin());
+        // main 既有的时间范围过滤不在客户端使用，但属于公开 API 面，保留语义（#260 回归修复）；
+        // 绑定 JDBC Timestamp 以兼容 PostgreSQL（#639/#647）。
+        if (query.getCreateTimeBeginTimestamp() != null) {
+            wrapper.ge(SysUser::getCreateTime, query.getCreateTimeBeginTimestamp());
         }
-        if (StringUtils.hasText(query.getCreateTimeEnd())) {
-            wrapper.le(SysUser::getCreateTime, query.getCreateTimeEnd());
+        if (query.getCreateTimeEndTimestamp() != null) {
+            wrapper.le(SysUser::getCreateTime, query.getCreateTimeEndTimestamp());
         }
         if (query.getStatus() != null) {
             wrapper.eq(SysUser::getStatus, query.getStatus());

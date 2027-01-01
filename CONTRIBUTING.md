@@ -6,7 +6,7 @@
 
 ## 环境准备
 
-- 前端在 `web/`（Vue 3.5 + Vite 8 + Element Plus + Pinia），后端在 `server/`（多模块 Maven；Spring Boot 4.1、JDK 21、Flowable 8.0 Process）。
+- 前端在 `web/`（Vue 3.5 + Vite 8 + Element Plus + Pinia），后端在 `server/`（多模块 Maven；Spring Boot 4.2、JDK 21、Flowable 8.0 Process）。
 - 完整的服务与端口、后端启动、PostgreSQL/Redis、数据库初始化与种子账号说明见 [本地启动与数据库](docs/development/local-dev.md)。
 - 演示栈的启动方式见 [Compose 演示说明](docs/development/compose-demo.md)。
 - 动手前建议先读 [领域文档约定](docs/agents/domain.md)、[客户端模块地图](docs/agents/client-modules.md)与 [服务端模块地图](docs/agents/server-modules.md)，再读与改动相关的 ADR。

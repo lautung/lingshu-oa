@@ -193,10 +193,13 @@ export async function rowAcrossPages(
     .locator('.el-table .el-loading-mask')
     .first()
     .waitFor({ state: 'hidden', timeout: 15_000 })
+  // 首次加载完成前列表可能先渲染空表（el-table 的 empty-text 不是就绪信号），不能把空态
+  // 当加载完成提前返回 null；等第一行出现。真正空的表等超时后仍按空态继续返回 null。
   await page
-    .locator('.el-table__row, .el-table__empty-text')
+    .locator('.el-table__row')
     .first()
     .waitFor({ state: 'visible', timeout: 15_000 })
+    .catch(() => {})
   for (let visited = 1; ; visited++) {
     const narrowed = narrow(page.locator('.el-table__row', { hasText: text }))
     if ((await narrowed.count()) > 0) return narrowed.first()

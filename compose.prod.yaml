@@ -18,20 +18,27 @@ x-logging: &prod-logging
     max-file: "${LOG_MAX_FILE:-5}"
 
 services:
-  mysql:
-    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
-    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
-    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
-    command: ["--default-time-zone=+08:00", "--character-set-server=utf8mb4"]
+  postgres:
+    # #529/#527/#646：固定 tag@sha256（multi-arch manifest digest），带 pgvector 扩展，
+    # 不提供环境变量覆盖；升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: pgvector/pgvector:0.8.1-pg16@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_preload_libraries=pg_stat_statements"
+      - "-c"
+      - "timezone=Asia/Shanghai"
+      - "-c"
+      - "log_timezone=Asia/Shanghai"
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?生产环境必须设置 MySQL root 密码}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-lingshu_oa}
-      MYSQL_USER: ${MYSQL_USER:-lingshu}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?生产环境必须设置应用数据库密码}
+      POSTGRES_DB: ${POSTGRES_DB:-lingshu_oa}
+      POSTGRES_USER: ${POSTGRES_USER:-lingshu}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?生产环境必须设置 PostgreSQL 密码}
+      TZ: ${TZ:-Asia/Shanghai}
     volumes:
-      - mysql-data:/var/lib/mysql
+      - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -41,11 +48,11 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "${MYSQL_CPU_LIMIT:-2.0}"
-          memory: ${MYSQL_MEMORY_LIMIT:-2g}
+          cpus: "${POSTGRES_CPU_LIMIT:-2.0}"
+          memory: ${POSTGRES_MEMORY_LIMIT:-2g}
         reservations:
-          cpus: "${MYSQL_CPU_RESERVATION:-0.5}"
-          memory: ${MYSQL_MEMORY_RESERVATION:-1g}
+          cpus: "${POSTGRES_CPU_RESERVATION:-0.5}"
+          memory: ${POSTGRES_MEMORY_RESERVATION:-1g}
 
   redis:
     # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
@@ -141,9 +148,9 @@ services:
       # 不钉这一项时 LocalDate.now()（今日日程、报销明细「不晚于今天」、考勤归日）
       # 在 +08:00 的 00:00–08:00 会早一天。
       TZ: ${TZ:-Asia/Shanghai}
-      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-lingshu_oa}?serverTimezone=GMT%2B8&useSSL=false&useUnicode=true&characterEncoding=utf-8&allowPublicKeyRetrieval=true&sessionVariables=time_zone='%2B08:00'
-      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-lingshu}
-      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:?生产环境必须设置应用数据库密码}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-lingshu_oa}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-lingshu}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?生产环境必须设置 PostgreSQL 密码}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: "6379"
       SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?生产环境必须设置 Redis 密码}
@@ -175,7 +182,7 @@ services:
     volumes:
       - process-definitions:/var/lib/lingshu-oa/process-definitions
     depends_on:
-      mysql:
+      postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -240,7 +247,7 @@ networks:
         - subnet: ${PROD_SUBNET:-172.31.251.0/24}
 
 volumes:
-  mysql-data:
+  postgres-data:
   redis-data:
   minio-data:
   process-definitions:

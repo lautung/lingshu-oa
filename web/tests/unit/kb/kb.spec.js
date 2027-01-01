@@ -16,6 +16,7 @@ import {
   visibilityLabel,
 } from '@/config/kb'
 import { AttachmentUploadError } from '@/utils/attachments'
+import { BusinessRequestFailure, PermissionRequestFailure } from '@/request/request-failure'
 import { hasPermi } from '@/permission'
 import KbSpacesView from '@/views/business/kb/spaces/index.vue'
 import KbWorkView from '@/views/work/kb/index.vue'
@@ -92,8 +93,14 @@ const kbDetail = (id, extra = {}) => ({
   myRole: 'ADMIN',
   canWithdraw: true,
   attachments: [],
+  currentVersion: 2,
+  revision: 3,
   ...extra,
 })
+
+/** 服务端编辑基线冲突的拒绝形状（#648，ADR 0110）：业务码 201 + 稳定文案。 */
+const conflictFailure = () =>
+  new BusinessRequestFailure('retryable', '文档已被他人修改，请对比后再保存', 201)
 
 function kbHarness(options = {}) {
   const notices = []
@@ -114,6 +121,17 @@ function kbHarness(options = {}) {
     publishDoc: vi.fn(async (docId) => kbDetail(docId, { status: 1 })),
     withdrawDoc: vi.fn(async (docId) => kbDetail(docId, { status: 0, canWithdraw: false })),
     removeDoc: vi.fn(async () => undefined),
+    listDocVersions: vi.fn(async () => []),
+    diffDocAgainstCurrent: vi.fn(async () => ({
+      fromVersionNo: 2,
+      toVersionNo: 2,
+      currentVersionNo: 2,
+      revision: 4,
+      titleChanged: false,
+      fromTitle: '文档200',
+      toTitle: '文档200',
+      ops: [{ type: 'equal', blocks: ['正文200'] }],
+    })),
     uploadKbImage: vi.fn(async () => ({ id: 9, url: '/admin/kb/images/9' })),
     uploadDocAttachment: vi.fn(async (docId, file) => ({
       id: 901,
@@ -873,6 +891,251 @@ describe('kb work controller', () => {
       type: 'warning',
       message: '当前选择已变更，请重新打开文档后再保存',
     })
+  })
+})
+
+// #648（ADR 0110）：编辑基线并发保护与版本历史入口。
+describe('kb revision conflict and version history', () => {
+  it('carries the base revision captured when editing started and re-bases after a save', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '改过的标题'
+
+    // 第一次保存的回包带推进后的基线 4
+    h.adapter.updateDoc.mockImplementationOnce(async (payload) =>
+      kbDetail(200, { ...payload, revision: 4 }),
+    )
+    await h.kb.submitDoc(1)
+    expect(h.adapter.updateDoc).toHaveBeenCalledTimes(1)
+    expect(h.adapter.updateDoc.mock.calls[0][0]).toMatchObject({
+      id: 200,
+      title: '改过的标题',
+      baseRevision: 3,
+    })
+    expect(h.kb.docDetail.value?.revision).toBe(4)
+
+    // 再次进入编辑时记下的是回包里的新基线：下一次提交带新值
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '再改一次'
+    await h.kb.submitDoc(1)
+    expect(h.adapter.updateDoc.mock.calls[1][0].baseRevision).toBe(4)
+
+    // 新建文档没有基线可带
+    await h.kb.openCreateDoc(0)
+    h.kb.docForm.title = '新文档'
+    await h.kb.submitDoc(0)
+    expect(h.adapter.createDoc).toHaveBeenCalledTimes(1)
+    expect(h.adapter.createDoc.mock.calls[0][0]).not.toHaveProperty('baseRevision')
+  })
+
+  it('keeps the edit session and local changes on a revision conflict', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '本地未保存的标题'
+    h.kb.docForm.content = '<p>本地正文</p>'
+    h.adapter.updateDoc.mockRejectedValueOnce(conflictFailure())
+
+    expect(await h.kb.submitDoc(1)).toBe(false)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.title).toBe('本地未保存的标题')
+    expect(h.kb.docForm.content).toBe('<p>本地正文</p>')
+    expect(h.kb.isDirty.value).toBe(true)
+    expect(h.kb.savingDoc.value).toBe(false)
+    expect(h.kb.docConflict.value).toMatchObject({ docId: 200, spaceId: 1, baseRevision: 3 })
+    expect(h.kb.docConflict.value?.diff).toBeNull()
+    expect(h.kb.docDetail.value?.title).toBe('文档200')
+    expect(h.notices.some((notice) => notice.type === 'success')).toBe(false)
+  })
+
+  it('loads the conflict diff against the current content on demand', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '本地标题'
+    h.adapter.updateDoc.mockRejectedValueOnce(conflictFailure())
+    await h.kb.submitDoc(1)
+
+    h.adapter.diffDocAgainstCurrent.mockResolvedValueOnce({
+      fromVersionNo: 2,
+      toVersionNo: 2,
+      currentVersionNo: 2,
+      revision: 4,
+      titleChanged: true,
+      fromTitle: '线上标题',
+      toTitle: '本地标题',
+      ops: [
+        { type: 'equal', blocks: ['第一段'] },
+        { type: 'delete', blocks: ['线上第二段'] },
+        { type: 'insert', blocks: ['本地第二段'] },
+      ],
+    })
+    expect(await h.kb.loadConflictDiff()).toBe(true)
+    expect(h.adapter.diffDocAgainstCurrent).toHaveBeenCalledWith(200, {
+      title: '本地标题',
+      content: '<p>正文200</p>',
+    })
+    expect(h.kb.docConflict.value?.diff?.titleChanged).toBe(true)
+    expect(h.kb.docConflict.value?.diff?.ops).toHaveLength(3)
+    expect(h.kb.docConflict.value?.revision).toBe(4)
+    expect(h.kb.docConflict.value?.loadingDiff).toBe(false)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.title).toBe('本地标题')
+  })
+
+  it('re-bases onto the latest version when the user chooses to load it', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '本地标题'
+    h.adapter.updateDoc.mockRejectedValueOnce(conflictFailure())
+    await h.kb.submitDoc(1)
+
+    h.adapter.getDocDetail.mockResolvedValueOnce(
+      kbDetail(200, { title: '线上标题', content: '<p>线上正文</p>', revision: 4 }),
+    )
+    expect(await h.kb.loadLatestDocVersion()).toBe(true)
+    expect(h.adapter.confirm).toHaveBeenCalledTimes(1)
+    expect(h.confirmations[0].title).toBe('载入最新版本')
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.title).toBe('线上标题')
+    expect(h.kb.docForm.content).toBe('<p>线上正文</p>')
+    expect(h.kb.docDetail.value?.title).toBe('线上标题')
+    expect(h.kb.isDirty.value).toBe(false)
+    expect(h.kb.docConflict.value).toBeNull()
+
+    // 再次保存带新基线，不会再按过期基线拒绝
+    h.kb.docForm.title = '线上标题再改'
+    await h.kb.submitDoc(1)
+    expect(h.adapter.updateDoc.mock.calls[1][0].baseRevision).toBe(4)
+  })
+
+  it('does not load the latest version when the user cancels the confirmation', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '本地标题'
+    h.adapter.updateDoc.mockRejectedValueOnce(conflictFailure())
+    await h.kb.submitDoc(1)
+
+    h.setConfirm(false)
+    expect(await h.kb.loadLatestDocVersion()).toBe(false)
+    expect(h.kb.docForm.title).toBe('本地标题')
+    expect(h.kb.docConflict.value).toMatchObject({ docId: 200 })
+    expect(h.adapter.getDocDetail).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the edit session and shows the latest when the user discards local changes', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '本地标题'
+    h.adapter.updateDoc.mockRejectedValueOnce(conflictFailure())
+    await h.kb.submitDoc(1)
+
+    h.adapter.getDocDetail.mockResolvedValueOnce(
+      kbDetail(200, { title: '线上标题', content: '<p>线上正文</p>', revision: 4 }),
+    )
+    expect(await h.kb.discardLocalChanges()).toBe(true)
+    expect(h.kb.editingDoc.value).toBe(false)
+    expect(h.kb.docConflict.value).toBeNull()
+    expect(h.kb.docDetail.value?.title).toBe('线上标题')
+    expect(h.kb.docDetail.value?.revision).toBe(4)
+    expect(h.adapter.confirm).toHaveBeenCalledTimes(1)
+    expect(h.confirmations[0].title).toBe('放弃本地修改')
+  })
+
+  it('leaves other save failures alone: no conflict state, edit session kept', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '本地标题'
+
+    h.adapter.updateDoc.mockRejectedValueOnce(
+      new BusinessRequestFailure('retryable', '文档不存在或已被删除', 201),
+    )
+    expect(await h.kb.submitDoc(1)).toBe(false)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docConflict.value).toBeNull()
+
+    h.adapter.updateDoc.mockRejectedValueOnce(new PermissionRequestFailure('没有操作权限'))
+    expect(await h.kb.submitDoc(1)).toBe(false)
+    expect(h.kb.docConflict.value).toBeNull()
+    expect(h.kb.docForm.title).toBe('本地标题')
+  })
+
+  it('ignores a late conflict response after another doc was selected', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '本地标题'
+    const saving = deferred()
+    h.adapter.updateDoc.mockReturnValueOnce(saving.promise)
+    const pending = h.kb.submitDoc(1)
+
+    await h.kb.selectNode(kbNode(201))
+    expect(h.kb.docDetail.value?.id).toBe(201)
+    saving.reject(conflictFailure())
+    expect(await pending).toBe(false)
+    expect(h.kb.docConflict.value).toBeNull()
+    expect(h.kb.editingDoc.value).toBe(false)
+  })
+
+  it('reads the version list for the selected doc into the history drawer', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    h.adapter.listDocVersions.mockResolvedValueOnce([
+      {
+        id: 9,
+        versionNo: 2,
+        title: 'V2 标题',
+        editorId: 1,
+        editorName: '张三',
+        publishTime: '2026-12-08 10:00:00',
+        changeNote: null,
+        hasDigest: true,
+      },
+      {
+        id: 8,
+        versionNo: 1,
+        title: 'V1 标题',
+        editorId: 2,
+        editorName: '李四',
+        publishTime: '2026-12-01 09:00:00',
+        changeNote: null,
+        hasDigest: true,
+      },
+    ])
+
+    expect(await h.kb.openVersionHistory()).toBe(true)
+    expect(h.adapter.listDocVersions).toHaveBeenCalledWith(200)
+    expect(h.kb.versionsDrawerOpen.value).toBe(true)
+    expect(h.kb.versions.value.map((version) => version.versionNo)).toEqual([2, 1])
+    expect(h.kb.versionsError.value).toBe('')
+
+    // 读取失败：抽屉仍打开并暴露错误，可重试
+    h.kb.closeVersionHistory()
+    expect(h.kb.versionsDrawerOpen.value).toBe(false)
+    h.adapter.listDocVersions.mockRejectedValueOnce(new Error('版本读取失败'))
+    expect(await h.kb.openVersionHistory()).toBe(false)
+    expect(h.kb.versionsDrawerOpen.value).toBe(true)
+    expect(h.kb.versionsError.value).toBe('版本读取失败')
+
+    // 切换文档后清空，不把别的文档的版本列表留给新文档
+    await h.kb.selectNode(kbNode(201))
+    expect(h.kb.versions.value).toEqual([])
+    expect(h.kb.versionsError.value).toBe('')
+    expect(h.kb.versionsDrawerOpen.value).toBe(false)
   })
 })
 
@@ -1646,5 +1909,249 @@ describe('kb views', () => {
     await flushPromises()
     expect(wrapper.find('.kb-tree-body .list-load-error').exists()).toBe(false)
     expect(wrapper.text()).toContain('接口规范')
+  })
+
+  it('shows the current version badge and opens the version history drawer only with edit rights', async () => {
+    ensureDomApis()
+    const requests = []
+    http = installHttp((config) => {
+      requests.push({ method: config.method, url: config.url })
+      if (config.url?.endsWith('/admin/kb/work/spaces')) return ok([kbSpace(1)])
+      if (config.url?.endsWith('/admin/kb/work/spaces/1/tree')) {
+        return ok([kbNode(200, { title: '接口规范' }), kbNode(201, { title: '只读文档' })])
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/200') && config.method === 'get') {
+        return ok(
+          kbDetail(200, {
+            title: '接口规范',
+            content: '<p>正文内容</p>',
+            currentVersion: 3,
+            revision: 5,
+          }),
+        )
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/201') && config.method === 'get') {
+        return ok(
+          kbDetail(201, {
+            title: '只读文档',
+            content: '<p>只读正文</p>',
+            canEdit: false,
+            myRole: 'READ',
+            currentVersion: 1,
+          }),
+        )
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/200/versions') && config.method === 'get') {
+        return ok([
+          {
+            id: 9,
+            versionNo: 3,
+            title: '接口规范',
+            editorId: 1,
+            editorName: '张三',
+            publishTime: '2026-12-08 10:00:00',
+            changeNote: null,
+            hasDigest: true,
+          },
+          {
+            id: 8,
+            versionNo: 2,
+            title: '接口规范 V2',
+            editorId: 2,
+            editorName: '李四',
+            publishTime: '2026-12-01 09:00:00',
+            changeNote: null,
+            hasDigest: true,
+          },
+        ])
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    const nodes = wrapper.findAll('.el-tree-node__content')
+    await nodes[0].trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.find('.kb-version-tag').text()).toBe('V3')
+
+    const historyButton = wrapper.findAll('button').find((button) => button.text() === '版本历史')
+    expect(historyButton).toBeTruthy()
+    await historyButton.trigger('click')
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === 'get' && request.url?.endsWith('/admin/kb/work/docs/200/versions'),
+      ),
+    ).toBe(true)
+    const drawerText = `${wrapper.text()}${document.body.textContent ?? ''}`
+    expect(drawerText).toContain('版本历史')
+    expect(drawerText).toContain('V3')
+    expect(drawerText).toContain('张三')
+    expect(drawerText).toContain('李四')
+
+    // 只读文档：仍显示版本号，但没有「版本历史」入口（服务端读面要求 ≥ EDIT）
+    await nodes[1].trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.find('.kb-version-tag').text()).toBe('V1')
+    expect(wrapper.findAll('button').some((button) => button.text() === '版本历史')).toBe(false)
+  })
+
+  it('keeps editing after a revision conflict, renders the diff as plain text, and reloads the latest on demand', async () => {
+    ensureDomApis()
+    const requests = []
+    let latestTitle = '接口规范'
+    let latestRevision = 3
+    http = installHttp((config) => {
+      requests.push({ method: config.method, url: config.url, data: config.data })
+      if (config.url?.endsWith('/admin/kb/work/spaces')) return ok([kbSpace(1)])
+      if (config.url?.endsWith('/admin/kb/work/spaces/1/tree')) {
+        return ok([kbNode(200, { title: '接口规范' })])
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/200') && config.method === 'get') {
+        return ok(
+          kbDetail(200, {
+            title: latestTitle,
+            content: '<p>第一段</p>',
+            currentVersion: 2,
+            revision: latestRevision,
+          }),
+        )
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs') && config.method === 'put') {
+        return { code: 201, message: '文档已被他人修改，请对比后再保存', data: null }
+      }
+      if (
+        config.url?.endsWith('/admin/kb/work/docs/200/versions/diff-against-current') &&
+        config.method === 'post'
+      ) {
+        return ok({
+          fromVersionNo: 2,
+          toVersionNo: 2,
+          currentVersionNo: 2,
+          revision: 4,
+          titleChanged: true,
+          fromTitle: '接口规范',
+          toTitle: '<img src=x onerror=alert(1)>',
+          ops: [
+            { type: 'equal', blocks: ['第一段'] },
+            { type: 'delete', blocks: ['线上第二段'] },
+            { type: 'insert', blocks: ['<script>alert(1)</script>'] },
+          ],
+        })
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    await wrapper.find('.el-tree-node__content').trigger('click')
+    await flushPromises()
+    await nextTick()
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '编辑')
+      .trigger('click')
+    await nextTick()
+    await wrapper.find('input[placeholder="请输入文档标题"]').setValue('本地标题')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '保存更新')
+      .trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    // 提交带了进入编辑时的基线；冲突后仍是编辑态、本地标题还在
+    const put = requests.find(
+      (request) => request.method === 'put' && request.url?.endsWith('/admin/kb/work/docs'),
+    )
+    const payload = typeof put.data === 'string' ? JSON.parse(put.data) : put.data
+    expect(payload).toMatchObject({ id: 200, title: '本地标题', baseRevision: 3 })
+    expect(wrapper.find('input[placeholder="请输入文档标题"]').element.value).toBe('本地标题')
+    expect(wrapper.text()).toContain('文档已被他人修改，本地修改尚未保存')
+    for (const label of ['查看差异', '载入最新版本', '放弃本地修改']) {
+      expect(wrapper.findAll('button').some((button) => button.text() === label)).toBe(true)
+    }
+
+    // 查看差异：调用冲突对比读面；差异按纯文本插值渲染，不解释 HTML
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '查看差异')
+      .trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(
+      requests.some(
+        (request) =>
+          request.method === 'post' &&
+          request.url?.endsWith('/docs/200/versions/diff-against-current'),
+      ),
+    ).toBe(true)
+    const diffPanel = wrapper.find('.kb-conflict-diff')
+    expect(diffPanel.exists()).toBe(true)
+    expect(diffPanel.text()).toContain('线上第二段')
+    expect(diffPanel.text()).toContain('<script>alert(1)</script>')
+    expect(diffPanel.find('script').exists()).toBe(false)
+    expect(diffPanel.find('img').exists()).toBe(false)
+    expect(diffPanel.find('del').exists()).toBe(true)
+    expect(diffPanel.find('ins').exists()).toBe(true)
+
+    // 「载入最新版本」显式确认后：重读详情并以最新内容与最新基线（他人保存后已是 7）继续编辑
+    latestTitle = '他人改过的标题'
+    latestRevision = 7
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '载入最新版本')
+      .trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('input[placeholder="请输入文档标题"]').element.value).toBe('他人改过的标题')
+    expect(wrapper.find('.kb-conflict-actions').exists()).toBe(false)
+    await wrapper.find('input[placeholder="请输入文档标题"]').setValue('基于最新再改')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '保存更新')
+      .trigger('click')
+    await flushPromises()
+    const secondPut = requests.filter(
+      (request) => request.method === 'put' && request.url?.endsWith('/admin/kb/work/docs'),
+    )[1]
+    expect(
+      typeof secondPut.data === 'string' ? JSON.parse(secondPut.data) : secondPut.data,
+    ).toMatchObject({
+      baseRevision: 7,
+    })
   })
 })

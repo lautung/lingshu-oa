@@ -7,7 +7,10 @@ import com.lautung.lingshu.oa.kb.repository.KbDocRepository;
 import com.lautung.lingshu.oa.kb.repository.KbImageRepository;
 import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
+import com.lautung.lingshu.oa.kb.version.repository.KbDocVersionRepository;
+import com.lautung.lingshu.oa.kb.version.service.KbDocVersionDigest;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
+import com.lautung.lingshu.oa.model.kb.KbDocVersion;
 import com.lautung.lingshu.oa.model.kb.KbImage;
 import com.lautung.lingshu.oa.model.kb.KbNodeType;
 import com.lautung.lingshu.oa.model.kb.KbRole;
@@ -40,7 +43,11 @@ import java.util.UUID;
  *       存私有桶 {@code kb/images/} 前缀，{@code doc_id} 初始为 {@code NULL}。</li>
  *   <li>读取：上传人本人（未绑定草稿预览）或对所绑未删文档有读权（含草稿隔离）。</li>
  *   <li>绑定：仅允许绑定 {@code doc_id IS NULL && uploader_id == currentUser} 或已绑定本 {@code doc_id} 的图片。</li>
- *   <li>清理：{@code @Scheduled} 每小时清理超过 24 小时未绑定孤儿；删文档时 {@code afterCommit} 清理。</li>
+ *   <li>解绑（#648，ADR 0110 修订 ADR 0081「移除即解绑」）：当前正文不再引用 <b>且</b> 没有任何版本快照引用
+ *       （T10 再加「没有恢复草稿引用」）的图片才解绑；被历史版本引用的图保持 {@code doc_id}，
+ *       {@code read} 的文档读权鉴权照旧成立，历史版本里的 {@code <img>} 不裂。</li>
+ *   <li>清理：{@code @Scheduled} 每小时清理超过 24 小时未绑定孤儿；删文档时 {@code afterCommit} 清理
+ *       （删文档 = 全部版本不可见 = 可清对象，语义不变）。</li>
  * </ul>
  *
  * <p>持久化经 Repository（#454，ADR 0086），S3 对象逻辑保持不动。
@@ -63,17 +70,20 @@ public class KbImageService {
     private final KbSpaceRepository spaceRepository;
     private final KbPermissionService permissionService;
     private final KbImageStore imageStore;
+    private final KbDocVersionRepository versionRepository;
 
     public KbImageService(KbImageRepository imageRepository,
                           KbDocRepository docRepository,
                           KbSpaceRepository spaceRepository,
                           KbPermissionService permissionService,
-                          KbImageStore imageStore) {
+                          KbImageStore imageStore,
+                          KbDocVersionRepository versionRepository) {
         this.imageRepository = imageRepository;
         this.docRepository = docRepository;
         this.spaceRepository = spaceRepository;
         this.permissionService = permissionService;
         this.imageStore = imageStore;
+        this.versionRepository = versionRepository;
     }
 
     @Transactional
@@ -193,14 +203,26 @@ public class KbImageService {
         }
 
         List<KbImage> bound = imageRepository.listByDocId(docId);
+        // 被任一版本快照引用的图片「绑过就不解绑」（#648，ADR 0110）：当前版本移除图片时保留历史引用，
+        // 所有有效引用（当前正文 + 全部版本）都消失后才允许解绑进孤儿清理。
+        Set<Long> referencedByVersions = imageIdsReferencedByVersions(docId);
         for (KbImage image : bound) {
-            if (!desired.contains(image.getId())) {
+            if (!desired.contains(image.getId()) && !referencedByVersions.contains(image.getId())) {
                 imageRepository.unbindFromDoc(image.getId());
             }
         }
         for (Long imageId : toBind) {
             bind(imageId, docId);
         }
+    }
+
+    /** 该文档全部版本快照 {@code image_ids} 的并集（T10 的恢复草稿引用日后并入这里）。 */
+    private Set<Long> imageIdsReferencedByVersions(Long docId) {
+        Set<Long> ids = new HashSet<>();
+        for (KbDocVersion version : versionRepository.listByDocIdOrderByVersionNoDesc(docId)) {
+            ids.addAll(KbDocVersionDigest.parseIds(version.getImageIds()));
+        }
+        return ids;
     }
 
     @Transactional

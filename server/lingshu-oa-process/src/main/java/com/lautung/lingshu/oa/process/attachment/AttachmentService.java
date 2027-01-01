@@ -370,6 +370,41 @@ public class AttachmentService {
         }
     }
 
+    /**
+     * 同一对象在两条业务行之间共享引用（#648，ADR 0110「版本持有自己的行」）：把源业务行上已确认的
+     * 附件各复制成目标业务键的新行——新 {@code storage_id}（唯一键要求）、<b>同一</b> {@code object_key}、
+     * 直接 {@code ATTACHED}，<b>不复制对象</b>。这样 {@code deleteIfUnreferenced} 的引用计数天然认
+     * 目标行：源行软删后对象仍被目标行引用而保留，所有引用都软删后才物理删。
+     *
+     * <p>与 {@link #copyBusinessAttachmentsToProcess} 的区别：那边是审批快照要独立对象，这边是版本
+     * 快照跨版本复用同一文件。在同一事务内由业务域调用，源行原样保留。返回复制出的附件行 id。
+     */
+    @Transactional
+    public List<Long> copyBusinessAttachmentsSharingObject(String sourceType, Long sourceId,
+                                                           String targetType, Long targetId) {
+        if (!StringUtils.hasText(sourceType) || sourceId == null
+                || !StringUtils.hasText(targetType) || targetId == null) {
+            return List.of();
+        }
+        List<Attachment> sources = attachmentRepository.listAttachedByBusiness(sourceType, sourceId);
+        List<Long> copiedIds = new ArrayList<>(sources.size());
+        for (Attachment source : sources) {
+            Attachment copy = new Attachment();
+            copy.setOwnerUserId(source.getOwnerUserId());
+            copy.setStorageId(UUID.randomUUID().toString());
+            copy.setObjectKey(source.getObjectKey());
+            copy.setFileName(source.getFileName());
+            copy.setContentType(source.getContentType());
+            copy.setSizeBytes(source.getSizeBytes());
+            copy.setStatus(Attachment.ATTACHED);
+            copy.setBusinessType(targetType);
+            copy.setBusinessId(targetId);
+            attachmentRepository.save(copy);
+            copiedIds.add(copy.getId());
+        }
+        return copiedIds;
+    }
+
     private void requireBusinessAttachmentShape(AttachmentUploadRequest request) {
         if (!StringUtils.hasText(request.getBusinessType()) || request.getBusinessId() == null) {
             throw new BusinessException(201, "业务附件必须同时给出业务类型与业务标识");

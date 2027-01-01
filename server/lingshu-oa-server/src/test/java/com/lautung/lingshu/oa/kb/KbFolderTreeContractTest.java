@@ -84,6 +84,7 @@ class KbFolderTreeContractTest {
     @AfterEach
     void resetFixtures() {
         jdbcTemplate.execute("DELETE FROM kb_doc_member");
+        jdbcTemplate.execute("DELETE FROM kb_doc_version");
         jdbcTemplate.execute("DELETE FROM kb_doc");
         jdbcTemplate.execute("DELETE FROM kb_space_member");
         jdbcTemplate.execute("DELETE FROM kb_space");

@@ -63,4 +63,12 @@ public class KbDoc extends BaseEntity {
     @Schema(description = "发布时间")
     @TableField("publish_time")
     private LocalDateTime publishTime;
+
+    @Schema(description = "当前版本号（#648，ADR 0110；草稿恒 0，每次发布生效且内容变化时递增）")
+    @TableField("current_version")
+    private Integer currentVersion;
+
+    @Schema(description = "编辑基线（#648，ADR 0110；每次写标题/正文递增，作保存 CAS 令牌，与版本号无关）")
+    @TableField("revision")
+    private Integer revision;
 }

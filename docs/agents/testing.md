@@ -36,6 +36,7 @@
 - **实现期只跑受影响模块**：纯服务端改动跑 `mvn -pl lingshu-oa-server -am test -Dtest=<类名> -Dsurefire.failIfNoSpecifiedTests=false`；改了客户端再加 `npm --prefix web run verify:static`。不要在每个中间步骤跑全仓 `./scripts/verify.sh`。
 - **全量只在集成分支收尾跑一次**：多票并行时每票各自跑一次全量会重复付出前端 1400+ / 后端 700+ 用例的墙钟成本（#461 八票每票 4–5 分钟）；实现者只跑定向测试，所有票合并与 code-review 修复完成后再在集成分支 tip 跑 `./scripts/verify.sh`，绿了才转 ready / 合并（见 `AGENTS.md` 的 PR 门禁）。
 - **构建输出重定向后再取汇总**：`mvn ... > /tmp/test.log 2>&1` 后只 `grep "Tests run:"`；不要把整段构建/测试日志读回上下文。
+- **格式化会重写文件**：`npm --prefix web run format`（prettier --write）批量重写后，之前 Read 过的文件会被编辑工具以 `File has been modified since read` 拒绝 Edit；批量格式化后重新 Read 再 Edit，或把格式化放到编辑完成之后（#613 因此多出 6 次失败 Edit）。
 
 ## 分层
 
@@ -164,7 +165,7 @@
 - **draft→ready 要看最新一条 run**：draft 期间推送触发的 run 里 code job 被 `if` 跳过，`gh pr checks --required --watch` 会拿这条旧 run 以 0 退出，看起来像绿。转 ready 后用 `gh run list --branch <分支> --limit 2 --json databaseId,createdAt,event,status,conclusion` 找 `createdAt` 最新的 run（`ready_for_review` 触发），再 `gh run watch <id> --exit-status`。
 - **`gh run watch` 的退出码不是 CI 结论**：TUN 等网络下 watch 自身会以 `can't assign requested address` 退出 1，而 run 实际全绿。退出码非零时用 `gh run view <id> --json status,conclusion` 或 `gh pr checks <n>` 的最终 bucket 复核，别直接判红。
 - **守卫带超时**：`verify.sh`、整套测试这类没有原生 watch 的任务用 `timeout 1800 bash -c 'until <条件>; do sleep 10; done'`，超时退出并打印日志尾部。条件不可达时（写错标记、写的一侧静默失败）能自己结束，不无限空转。
-- **完成通知优先**：起完 `run_in_background` 的后台任务就交给 task-notification。中途只在首个关键节点查一次，确认没跑歪；之后不再轮询（`docs` 里 2026-11-01 与 2026-12-02 两次复发都记在这条上）。
+- **完成通知优先**：起完 `run_in_background` 的后台任务就结束本轮，交给 task-notification 续跑；中途只在首个关键节点查一次，确认没跑歪，之后不再轮询（2026-11-01、2026-12-02 与 2027-01-01 #613 三次复发；#613 单轮 367 次 `sleep 20` 轮询耗掉约 2.1 小时）。同轮内 `sleep N; tail` 前台轮询由 ZCode PreToolUse hook 拦下（前台 `sleep ≥ 5s` 直接 deny 并提示改后台 + 完成通知）。
 - **退出码写进日志本身**：`脚本 > log 2>&1` 与 `echo "exit=$?" >> log` 分成两条命令；合成一条时终止信号会让 `exit=` 落不进去，后续任何 `grep "exit="` 的等待就永远不满足（2026-12-10 空转 3 小时代价）。判读成败只看日志内容与结果数字，不看包装层。
 - **`API_ROUNDS` 要与 CI 对齐**：默认 2，`.github/workflows/regression.yml` 用 1。本地按默认跑会多造一轮数据，列表类断言可能因此翻页失配。复现 CI 数据态用 `API_ROUNDS=1`；压数据态问题用默认 2。
 - **判 flaky 必须给出机制**：断言时红时绿时，先说清「什么条件下红、什么条件下绿」（数据量、分页、时序竞态）。给不出机制的按确定性缺陷修；「单独复跑就绿」不是结论，只是线索。

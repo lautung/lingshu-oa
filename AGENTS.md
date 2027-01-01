@@ -32,7 +32,7 @@ PR 一律 `--draft` 创建：draft 期间的推送不触发 CI，本地 `./scrip
 
 ### 等待长任务
 
-CI 检查用 `gh pr checks <n> --required --watch --fail-fast`（`gh` 自带 watch，手写 `until` 轮询会把状态名写错并伪报完成）；本地 `verify.sh`、整套测试这类没有原生 watch 的任务用 `run_in_background` 起一次带超时的守卫（`timeout 1800 bash -c 'until 条件; do sleep 10; done'`），然后交给完成通知。细节与判读方式见 `docs/agents/testing.md`「等待与判读」。
+CI 检查用 `gh pr checks <n> --required --watch --fail-fast`（`gh` 自带 watch，手写 `until` 轮询会把状态名写错并伪报完成）；本地 `verify.sh`、整套测试这类没有原生 watch 的任务用 `run_in_background` 起一次带超时的守卫（`timeout 1800 bash -c 'until 条件; do sleep 10; done'`），然后结束本轮等完成通知；同轮内不要用 `sleep N; tail` 前台轮询日志（前台 `sleep ≥ 5s` 会被 PreToolUse hook 拦下）。细节与判读方式见 `docs/agents/testing.md`「等待与判读」。
 
 ### 编排与集成
 

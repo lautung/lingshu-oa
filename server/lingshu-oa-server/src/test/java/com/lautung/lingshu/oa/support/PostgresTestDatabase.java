@@ -43,7 +43,7 @@ public final class PostgresTestDatabase {
                     .withEnv("PGTZ", "Asia/Shanghai")
                     .withCommand("postgres",
                             "-c", "shared_preload_libraries=pg_stat_statements",
-                            "-c", "max_connections=300",
+                            "-c", "max_connections=500",
                             "-c", "timezone=Asia/Shanghai",
                             "-c", "log_timezone=Asia/Shanghai");
             started.start();

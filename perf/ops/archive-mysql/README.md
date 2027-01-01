@@ -21,17 +21,17 @@
 
 ## 可复跑流程（同环境复现 T07 §9）
 
-1. 取旧 MySQL 链路源码到独立目录（不需要切当前工作区）：`git archive 486d0d51 | tar -x -C /tmp/guigu-oa-mysql-baseline`。
+1. 取旧 MySQL 链路源码到独立目录（不需要切当前工作区）：`git archive 486d0d51 | tar -x -C /tmp/legacy-oa-mysql-baseline`。
    该树的 `compose.yaml` 即旧 MySQL 编排；用该树构建旧 MySQL jar（`mvn -DskipTests package`，与 T07 §9 的
    `486d0d51` 应用一致）。
 2. `perf/seed.mjs`、`perf/mixed.js`、`perf/attachment.js` 与 `486d0d51` 逐字一致（`git diff 486d0d51 HEAD -- perf/seed.mjs perf/mixed.js perf/attachment.js` 为空），
    可直接沿用；把本目录脚本复制到旧树 `perf/ops/`（或直接使用旧树自带同文脚本）：
-   `cp perf/ops/archive-mysql/*.sh /tmp/guigu-oa-mysql-baseline/perf/ops/`。
+   `cp perf/ops/archive-mysql/*.sh /tmp/legacy-oa-mysql-baseline/perf/ops/`。
 3. 在旧树根目录按旧链路起栈并跑同一负载（k6 镜像、`HIKARI_MAXIMUM_POOL_SIZE=25`、`TIER=smoke` 暖机后
    `TIER=baseline`、慢 SQL `long_query_time=0.1`、`observe.sh` 采样）：
 
    ```sh
-   cd /tmp/guigu-oa-mysql-baseline
+   cd /tmp/legacy-oa-mysql-baseline
    docker compose down --volumes --remove-orphans
    docker compose up -d --no-build --wait          # 使用 486d0d51 编排 + 旧 MySQL 应用镜像
    ./scripts/compose-baseline-check.sh

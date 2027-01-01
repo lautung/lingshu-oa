@@ -18,7 +18,7 @@
 | 镜像构建差异 | 本机 Docker 构建阶段无法访问外网 Maven/npm（T06 已实测），本次以宿主机 `mvn -DskipTests package` 与 `npm run build:prod:vite` 产物覆盖既有本地运行时镜像（`eclipse-temurin:21-jre` / `nginxinc/nginx-unprivileged` 层）构造临时演练镜像；MySQL 旧栈以 `486d0d51` 本地编译的旧 jar 覆盖旧运行时镜像。CI/发布仍走仓库 Dockerfile 与 Buildx 构建，本票未构建/推送发布镜像 |
 | 数据量 | 恢复/回滚演练为演示种子 + API 造数；性能对比两套栈均全新卷 + `perf/seed.mjs`（`TARGET=10000 FINISHED=4000`，110 个附件） |
 
-原始 MySQL 卷（`guigu-oa_mysql-data`、`guigu-oa_minio-data`、`guigu-oa_process-definitions`、`go-admin-pro_mysql-data` 等）**未被挂载写入、未被删除**；全部演练使用只读源复制到独立项目卷。生产不在本次范围。
+原始 MySQL 卷（旧项目前缀的 `mysql-data`、`minio-data`、`process-definitions` 等卷，以及另一 Go 项目的 `go-admin-pro_mysql-data`）**未被挂载写入、未被删除**；全部演练使用只读源复制到独立项目卷。生产不在本次范围。
 
 ## 2. 验收结论对照
 
@@ -28,7 +28,7 @@
 | Flowable 8 引擎、全业务域、并发/行锁/幂等 | 通过 | `make db-integration` **80/80**（含大小写不敏感搜索 2 条、角色/部门并发与锁序 4 条；覆盖 Flowable 引擎、审批并发 11 条、考勤/报销/人事/日程/公告/知识库/附件/权限）；真栈 API **138/138** + 功能 **60/60** |
 | 数据库和对象存储备份恢复 | 通过（并修复手册缺陷） | 隔离栈实跑：PG `pg_dump` + MinIO `mc mirror` + `process-definitions` 卷 tar；销毁卷重建后恢复；20 张关键表行数前后一致、health UP、baseline 26/0、smoke OK、Flowable 历史/自定义审批可查、附件下载 SHA256 一致、恢复后可新发起审批 |
 | 旧镜像配套旧数据回滚，保留 MySQL 原始数据 | 通过 | 旧镜像 V150 + 旧数据副本、旧提交 `486d0d51` 旧栈 + 旧数据副本均启动健康、5/5 登录、Flowable/业务数据可读；原卷内容摘要前后一致（见 §4） |
-| 发现真实业务数据须另定迁移方案 | 本地无真实业务数据 | `guigu-oa_mysql-data` 为开发/测试数据（92 用户中 87 为 `api*`/`stkmxh*` 测试账号或已软删、160 条审批均为演示/测试标题、日期集中在 2026-12-10~11）；`go-admin-pro_mysql-data` 为另一 Go 项目 22 个 `go_admin_pro_test*` 测试库。保留原卷；若未来出现真实业务数据，另立迁移方案（backlog #666） |
+| 发现真实业务数据须另定迁移方案 | 本地无真实业务数据 | 旧 MySQL 数据卷（`mysql-data`）为开发/测试数据（92 用户中 87 为 `api*`/`stkmxh*` 测试账号或已软删、160 条审批均为演示/测试标题、日期集中在 2026-12-10~11）；`go-admin-pro_mysql-data` 为另一 Go 项目 22 个 `go_admin_pro_test*` 测试库。保留原卷；若未来出现真实业务数据，另立迁移方案（backlog #666） |
 | 全量验证 | 通过 | `TZ=Asia/Shanghai ./scripts/verify.sh` **37/37 tasks** 绿，6m52s（详见 §5） |
 | 真栈回归 | 通过 | `ci-stack`（干净起栈 + API 单轮 + 功能）3m53s，API **138/138**、功能 **60/60**；`compat-static` 2m12s，**358 passed / 144 skipped / 0 failed** |
 | 安全套件 | 通过 | 定向 **76/76**；浏览器安全用例 **22/22**（含存储型 XSS）；ZAP 2.17.0 被动 baseline **0 High / 7 Medium / 4 Low / 5 Info**（全部为既有接受项/观察项）；详见 §7 |
@@ -125,7 +125,7 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 
 | 卷 | 规模/内容 | 判定 |
 | --- | --- | --- |
-| `guigu-oa_mysql-data` | 234.4 MB；Flyway 版本范围 1..150（共 53 条迁移，最新 `150 demo kb seed`），102 张表；`sys_user=92`（5 个种子账号 + 12 个 `api*` 测试账号 + 4 个 `stkmxh*` 测试账号 + 71 个软删空用户名）；`oa_process=160`（全部为“艾丽丝发起演示请假/报销/会议室/考勤…”或“管理员发起演示离职/调岗…”等演示/测试数据，创建时间集中于 2026-12-10~11）；`ACT_RU_TASK=81`、`ACT_HI_PROCINST=160`、`oa_attachment=184` | **开发/测试数据**，无真实业务数据；未向新库搬迁 |
+| 旧 MySQL 数据卷（`mysql-data`） | 234.4 MB；Flyway 版本范围 1..150（共 53 条迁移，最新 `150 demo kb seed`），102 张表；`sys_user=92`（5 个种子账号 + 12 个 `api*` 测试账号 + 4 个 `stkmxh*` 测试账号 + 71 个软删空用户名）；`oa_process=160`（全部为“艾丽丝发起演示请假/报销/会议室/考勤…”或“管理员发起演示离职/调岗…”等演示/测试数据，创建时间集中于 2026-12-10~11）；`ACT_RU_TASK=81`、`ACT_HI_PROCINST=160`、`oa_attachment=184` | **开发/测试数据**，无真实业务数据；未向新库搬迁 |
 | `go-admin-pro_mysql-data` | 1.0 GB；22 个 `go_admin_pro_test*` 库 ×132 张表（`bpm_*`/`crm_*`/`erp_*` 等）+ 空 `go_admin_pro` 库；属于另一 Go 管理端项目的测试库克隆 | **其他项目测试数据**，非 OA 业务数据 |
 
 结论：本地未发现需要保护的 OA 真实业务数据；不触发「另定迁移方案」。原卷仍完整保留，禁止删除；若后续发现真实业务数据，须按 #666 另定迁移方案并保持旧库只读。
@@ -136,15 +136,15 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 
 | 卷 | 演练前摘要 | 演练后摘要 | 结论 |
 | --- | --- | --- | --- |
-| `guigu-oa_mysql-data` | `a41f29e5974591b3445916f4c7a2fd2d20e7b1e174dfa47475185b2f261a2c8d` | 相同 | 未修改 |
+| 旧 MySQL 数据卷（`mysql-data`） | `a41f29e5974591b3445916f4c7a2fd2d20e7b1e174dfa47475185b2f261a2c8d` | 相同 | 未修改 |
 | `go-admin-pro_mysql-data` | `11a3d996fa89e20e5d8ce86324485f5393fef422dc392d89e268d70be1405abd` | 相同 | 未修改 |
 
-`inspect` JSON 前后一致；`guigu-oa_minio-data`、`guigu-oa_process-definitions`、`guigu-oa_redis-data` 保持原位；所有演练卷均为独立前缀（`lingshu-it-t07-rollbacka_*` / `rollbackb_*`），演练后已清理。旧数据复制卷摘要与原始摘要一致（`a41f29e5…`）。
+`inspect` JSON 前后一致；旧项目的 `minio-data`、`process-definitions`、`redis-data` 卷保持原位；所有演练卷均为独立前缀（`lingshu-it-t07-rollbacka_*` / `rollbackb_*`），演练后已清理。旧数据复制卷摘要与原始摘要一致（`a41f29e5…`）。
 
 ### 4.3 回滚演练 A：旧镜像 V150 + 旧数据 V150（配套版本）
 
 - 旧版编排：`git show 486d0d51:compose.yaml` 写到临时目录（不使用 git checkout）；`486d0d51` 与 `b948803d` 的 compose/compose.prod/.env.example 完全一致。
-- 旧版应用镜像：使用本机旧镜像 `guigu-oa-lingshu-oa-server:latest`（2026-12-11 构建的 MySQL 时代 jar，内含 `mysql-connector-j`、无 PostgreSQL 驱动，Flyway 最大 V150），与旧数据 V150 配套。旧客户端镜像 `guigu-oa-client:latest` 是 #535 之前监听 80 端口的旧版，不匹配 `486d0d51` 编排的 8080 端口；因此用 `486d0d51` 的 web 源码构建了临时客户端镜像（监听 8080），验证客户端登录页与接口。
+- 旧版应用镜像：使用本机旧镜像（旧项目前缀的 `lingshu-oa-server:latest`，2026-12-11 构建的 MySQL 时代 jar，内含 `mysql-connector-j`、无 PostgreSQL 驱动，Flyway 最大 V150），与旧数据 V150 配套。旧客户端镜像（旧项目前缀的 `client:latest`）是 #535 之前监听 80 端口的旧版，不匹配 `486d0d51` 编排的 8080 端口；因此用 `486d0d51` 的 web 源码构建了临时客户端镜像（监听 8080），验证客户端登录页与接口。
 - 数据：从原卷只读复制 `mysql-data`、`minio-data`、`process-definitions` 到 `lingshu-it-t07-rollbacka_*`；复制的 `minio-data` 沿 #535 说明需 `chown -R 1001:0`（使用 `--user 0:0` 对副本执行，原件未动）。
 - 结果（项目 `lingshu-it-t07-rollbacka`，端口 23306/26800/27530）：`up --no-build --wait` 18 s；`/actuator/health` UP；客户端 `/login` HTTP 200；5 个种子账号 5/5 登录；Flyway 校验 53 条迁移、当前 V150 无需迁移（日志 `Schema lingshu_oa is up to date`）；102 表、`sys_user=92`、`oa_process=160`、`ACT_RU_TASK=81`、`ACT_HI_PROCINST=160`、`publication=12`；可发起模板 6 个；Bob 待办/已办 81/71、Carol 抄送 87；附件下载 `sec-expense.invoice.txt`（44 B）成功。
 
@@ -266,7 +266,7 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 
 1. **H2 合同测试仍保留 test-only 历史 schema**：生产 Flyway 只有 PostgreSQL V1 基线 + V2 用户角色唯一约束 + demo 迁移（当前普通版本 2、迁移 2 条）；H2 合同测试通过 `classpath:db/h2migration` 加载 test-only 旧 MySQL 迁移快照，真实 PostgreSQL 测试（`db:verify` / `db:integration`）逐步替代，后续新增迁移只写 PostgreSQL 方言。
 2. **本地无真实业务数据**：旧 MySQL 卷为开发/演示/测试数据，本次不做数据搬迁；若未来出现真实业务数据，须另立迁移方案（#666）并保留原卷，不在切换范围自动迁移/删除。
-3. **旧版回滚边界**：回滚必须匹配旧编排/旧镜像/旧数据版本；`486d0d51` 与 `b948803d` 的旧编排一致。旧 MinIO 卷属主为 root，升级到非 root MinIO 前需按手册用 `--user 0:0` 修正（仅在保留旧数据时）。旧客户端镜像（`guigu-oa-client` 等）若早于 #535 仍监听 80，回滚应以对应提交重建或使用匹配版本镜像。
+3. **旧版回滚边界**：回滚必须匹配旧编排/旧镜像/旧数据版本；`486d0d51` 与 `b948803d` 的旧编排一致。旧 MinIO 卷属主为 root，升级到非 root MinIO 前需按手册用 `--user 0:0` 修正（仅在保留旧数据时）。旧客户端镜像（旧项目前缀的 `client` 等）若早于 #535 仍监听 80，回滚应以对应提交重建或使用匹配版本镜像。
 4. **镜像构建环境差异**：本机 Docker 容器无法访问外网 Maven/npm，本次演练/回归/性能对比使用宿主机构建的 jar/dist 覆盖本地运行时镜像；未在本机重跑 Dockerfile 完整构建与发布镜像构建。CI 的 PR/Regression/Security 与 Release 流程仍以 Buildx 构建正式镜像，发版前应按 CI 验证。
 5. **ZAP 本机首次启动超时**：需预先准备 ZAP 2.17.0（SHA256 校验通过）并允许首次 addon 更新检查；CI 周任务已缓存 ZAP 且承载常态化被动扫描，PR 日常安全口径为 76 定向 + 22 浏览器用例。
 6. **性能对比局限**：单机单轮对比，绝对数字不可移植；MySQL 侧使用 `486d0d51`（迁移前最后一版代码），PostgreSQL 侧为当前 tip（包含 T02–T05 的 PG 兼容修复），存在应用代码差异；负载为 `perf/mixed.js` 20 VU 混合读写（含登录 5%）、慢 SQL 阈值 100ms，不覆盖所有业务域路径；两栈均未达 findPending p95≤500ms，PG 慢 SQL ≥100ms 30 条且服务端 CPU/内存更高，原 MySQL optimizer hint 已在评审修复中移除但未重跑压测。旧 MySQL 版 `perf/ops` 脚本已归档到 `perf/ops/archive-mysql/`（README 含复跑步骤），供同环境复现该对比。

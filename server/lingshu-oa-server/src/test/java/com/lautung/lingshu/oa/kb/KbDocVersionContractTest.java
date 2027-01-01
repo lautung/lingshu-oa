@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -41,6 +43,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -384,9 +387,16 @@ class KbDocVersionContractTest {
         assertEquals(docId, jdbcTemplate.queryForObject(
                 "SELECT doc_id FROM kb_image WHERE id = ?", Long.class, imageId),
                 "被历史版本引用的图片不得解绑");
-        // 历史版本里的 <img> 仍可读：按所绑文档的读权鉴权
+        // 历史版本里的 <img>：图片仍绑定在文档上，但不再被当前正文引用 → 属历史内容（D17），
+        // 文档可读之外还要求有效角色 ≥ EDIT。只读用户只能拿到当前正文引用的图片。
         mockMvc.perform(get("/admin/kb/images/" + imageId).header("token", readerToken))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+        // 成功读图返回的是二进制图片本体（不是 JSON 信封）
+        mockMvc.perform(get("/admin/kb/images/" + imageId).header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.IMAGE_PNG));
         assertNotNull(imageStore.get(objectKey));
 
         // 删除文档 = 全部版本不可见：图片行与对象照旧清理（cleanupOrphans/deleteForDoc 语义不变）
@@ -396,6 +406,54 @@ class KbDocVersionContractTest {
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM kb_image WHERE id = ?", Integer.class, imageId));
         assertNull(imageStore.get(objectKey));
+    }
+
+    @Test
+    void historyOnlyImageRequiresEditRoleWhileCurrentContentImageStaysReadableForReaders() throws Exception {
+        String edAToken = authTokens.token(EDITOR_A, "t648-eda");
+        String readerToken = authTokens.token(READER, "t648-reader");
+        long currentImg = uploadImage(edAToken);
+        long historyImg = uploadImage(edAToken);
+        long docId = createDoc(edAToken, 1, "图文鉴权", "<p>图</p>" + img(currentImg) + img(historyImg));
+        // 当前正文移除 historyImg：V1 仍引用它（绑过就不解绑），当前正文只剩 currentImg
+        assertEquals(200, codeOf(updateDocRaw(edAToken, docId, "图文鉴权", "<p>图</p>" + img(currentImg), "")));
+        assertDocVersionState(docId, 2, 2);
+        assertEquals(docId, jdbcTemplate.queryForObject(
+                "SELECT doc_id FROM kb_image WHERE id = ?", Long.class, historyImg));
+
+        // 只读用户：当前正文引用的图照旧可读（文档可读即可，返回图片本体）；仅历史引用的图属历史内容 → 205
+        mockMvc.perform(get("/admin/kb/images/" + currentImg).header("token", readerToken))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.IMAGE_PNG));
+        mockMvc.perform(get("/admin/kb/images/" + historyImg).header("token", readerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+
+        // 编辑者：两张图都可读
+        for (long imageId : List.of(currentImg, historyImg)) {
+            mockMvc.perform(get("/admin/kb/images/" + imageId).header("token", edAToken))
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentType(MediaType.IMAGE_PNG));
+        }
+
+        // 归档空间对所有人降级为 READ：编辑者也只能拿到当前正文引用的图，仅历史引用的图 205
+        jdbcTemplate.update("UPDATE kb_space SET status = 0 WHERE id = ?", spaceId);
+        mockMvc.perform(get("/admin/kb/images/" + currentImg).header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.IMAGE_PNG));
+        mockMvc.perform(get("/admin/kb/images/" + historyImg).header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+        jdbcTemplate.update("UPDATE kb_space SET status = 1 WHERE id = ?", spaceId);
+
+        // 撤权：移除编辑者的空间成员后（RESTRICTED 空间不再可见）→ 仅历史引用的图 205（每次按当前权限判定）
+        jdbcTemplate.update("DELETE FROM kb_space_member WHERE space_id = ? AND target_id = ?", spaceId, EDITOR_A);
+        mockMvc.perform(get("/admin/kb/images/" + historyImg).header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
     }
 
     @Test
@@ -504,6 +562,95 @@ class KbDocVersionContractTest {
                 .andExpect(jsonPath("$.code").value(205))
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
         assertEquals(1, versionCount(docId));
+    }
+
+    @Test
+    void historyAttachmentDownloadIsReAuthorizedOnEveryRequestAndNeverSignedAfterAccessIsLost() throws Exception {
+        String edAToken = authTokens.token(EDITOR_A, "t648-eda");
+        String edBToken = authTokens.token(EDITOR_B, "t648-edb");
+        long docId = createDoc(edAToken, 0, "历史附件重新鉴权", "<p>正文</p>");
+        uploadAndComplete(edAToken, docId, "history.pdf", 24);
+        mockMvc.perform(post("/admin/kb/work/docs/" + docId + "/publish").header("token", edAToken))
+                .andExpect(status().isOk());
+        long versionId = versionRowId(docId, 1);
+        String download = "/admin/attachments/businesses/" + KbBusinessTypes.KB_DOC_VERSION + "/"
+                + versionId + "/" + versionAttachmentId(versionId) + "/download-url";
+
+        // 先证明有权限时确实会签发（否则后面的「零签发」恒真、没有判别力）
+        int baseline = objectStore.downloadGrantCount();
+        mockMvc.perform(post(download).header("token", edBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.downloadUrl").isNotEmpty());
+        assertEquals(baseline + 1, objectStore.downloadGrantCount(), "有权限时必须真的签发一次");
+
+        // 撤权 1：移除编辑乙的空间成员 → 205 且不签发
+        jdbcTemplate.update("DELETE FROM kb_space_member WHERE space_id = ? AND target_id = ?", spaceId, EDITOR_B);
+        assertDownloadRefusedWithoutSigning(edBToken, download);
+
+        // 撤权 2：通过单篇分享重新给编辑乙 EDIT，再删掉该文档协作者 → 205 且不签发
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'EDIT')", spaceId, EDITOR_B);
+        jdbcTemplate.update("DELETE FROM kb_doc_member WHERE doc_id = ?", docId);
+        mockMvc.perform(put("/admin/kb/work/docs/" + docId + "/members")
+                        .header("token", edAToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":" + EDITOR_B + ",\"role\":\"EDIT\"}"))
+                .andExpect(status().isOk());
+        jdbcTemplate.update("DELETE FROM kb_space_member WHERE space_id = ? AND target_id = ?", spaceId, EDITOR_B);
+        mockMvc.perform(post(download).header("token", edBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        jdbcTemplate.update("DELETE FROM kb_doc_member WHERE doc_id = ?", docId);
+        assertDownloadRefusedWithoutSigning(edBToken, download);
+
+        // 归档：空间对所有人降级为 READ → 205 且不签发（管理 admin 也不行）
+        String adminToken = authTokens.token(ADMIN_USER, "t648-admin");
+        mockMvc.perform(post(download).header("token", adminToken))
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, jdbcTemplate.update("UPDATE kb_space SET status = 0 WHERE id = ?", spaceId));
+        assertDownloadRefusedWithoutSigning(adminToken, download);
+        jdbcTemplate.update("UPDATE kb_space SET status = 1 WHERE id = ?", spaceId);
+
+        // 删除文档：版本不可见 → 205 且不签发；版本行保留
+        mockMvc.perform(delete("/admin/kb/work/docs/" + docId).header("token", edAToken))
+                .andExpect(status().isOk());
+        assertDownloadRefusedWithoutSigning(edAToken, download);
+        assertEquals(1, versionCount(docId));
+    }
+
+    private void assertDownloadRefusedWithoutSigning(String token, String download) throws Exception {
+        int before = objectStore.downloadGrantCount();
+        mockMvc.perform(post(download).header("token", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"))
+                .andExpect(jsonPath("$.data").doesNotExist());
+        assertEquals(before, objectStore.downloadGrantCount(), "被拒绝的下载不得签发预签名 URL");
+    }
+
+    @Test
+    void versionContentIsReturnedAsSanitizedAndNeverCarriesScriptMarkup() throws Exception {
+        String edAToken = authTokens.token(EDITOR_A, "t648-eda");
+        // 直接往版本表塞一段未消毒的历史内容（模拟迁移回填 / 早期写入），读面必须按消毒后原样返回
+        long docId = createDoc(edAToken, 1, "历史消毒", "<p>干净正文</p>");
+        jdbcTemplate.update("UPDATE kb_doc_version SET content = ? WHERE doc_id = ? AND version_no = 1",
+                "<p>历史正文</p><script>alert(1)</script><img src=\"/admin/kb/images/1\" onerror=\"alert(2)\"/>"
+                        + "<a href=\"javascript:alert(3)\">链接</a>", docId);
+
+        MvcResult result = mockMvc.perform(get("/admin/kb/work/docs/" + docId + "/versions/1").header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.title").value("历史消毒"))
+                .andReturn();
+        String body = result.getResponse().getContentAsString();
+        assertFalse(body.contains("<script"), "版本正文不得回传 <script");
+        assertFalse(body.contains("onerror"), "版本正文不得回传 onerror");
+        assertFalse(body.contains("javascript:"), "版本正文不得回传 javascript: 链接");
+        assertTrue(body.contains("历史正文"), "正文文字本身要原样保留");
+        // 原始行未被读面改动：读面只做输出消毒，不改不可变快照
+        assertTrue(jdbcTemplate.queryForObject(
+                "SELECT content FROM kb_doc_version WHERE doc_id = ? AND version_no = 1", String.class, docId)
+                .contains("<script"));
     }
 
     // ---------------------------------------------------------------------
@@ -699,6 +846,81 @@ class KbDocVersionContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("文档标题不能为空"));
+    }
+
+    @Test
+    void versionDiffReportsImageAndAttachmentChangesWithEachSidesOwnVersionRows() throws Exception {
+        String edAToken = authTokens.token(EDITOR_A, "t648-eda");
+        long keepImg = uploadImage(edAToken);
+        long goneImg = uploadImage(edAToken);
+        long newImg = uploadImage(edAToken);
+        long docId = createDoc(edAToken, 0, "文件差异", "<p>图</p>"
+                + img(keepImg) + img(goneImg));
+        long keepAtt = uploadAndComplete(edAToken, docId, "keep.pdf", 32);
+        long goneAtt = uploadAndComplete(edAToken, docId, "gone.pdf", 16);
+        mockMvc.perform(post("/admin/kb/work/docs/" + docId + "/publish").header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersion").value(1));
+
+        // V2：去掉 gone 图与 gone 附件，新增 new 图与 new 附件；keep 两项保留
+        mockMvc.perform(delete("/admin/attachments/businesses/kb.doc/" + docId + "/" + goneAtt)
+                .header("token", edAToken)).andExpect(status().isOk());
+        uploadAndComplete(edAToken, docId, "new.pdf", 48);
+        mockMvc.perform(put("/admin/kb/work/docs")
+                        .header("token", edAToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + docId + ",\"title\":\"文件差异\",\"content\":"
+                                + toJsonString("<p>图</p>" + img(keepImg) + img(newImg)) + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.currentVersion").value(2));
+
+        long v1 = versionRowId(docId, 1);
+        long v2 = versionRowId(docId, 2);
+        MvcResult result = mockMvc.perform(get("/admin/kb/work/docs/" + docId + "/versions/diff")
+                        .param("from", "1").param("to", "2").header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                // 图片：按 kb_image.id 比较（JSON 反序列化成 Integer，期望值用 int 装箱才类型一致）
+                .andExpect(jsonPath("$.data.imageDiff.added").value(contains((int) newImg)))
+                .andExpect(jsonPath("$.data.imageDiff.removed").value(contains((int) goneImg)))
+                .andExpect(jsonPath("$.data.imageDiff.unchanged").value(contains((int) keepImg)))
+                // 附件：按 object_key 判同一文件；项 id 是各版本自有的行 id（不是 kb.doc 行 id）
+                .andExpect(jsonPath("$.data.attachmentDiff.added.length()").value(1))
+                .andExpect(jsonPath("$.data.attachmentDiff.added[0].fileName").value("new.pdf"))
+                .andExpect(jsonPath("$.data.attachmentDiff.added[0].contentType").value("application/pdf"))
+                .andExpect(jsonPath("$.data.attachmentDiff.added[0].sizeBytes").value(48))
+                .andExpect(jsonPath("$.data.attachmentDiff.removed.length()").value(1))
+                .andExpect(jsonPath("$.data.attachmentDiff.removed[0].fileName").value("gone.pdf"))
+                .andExpect(jsonPath("$.data.attachmentDiff.removed[0].id").value(versionAttachmentId(v1, "gone.pdf")))
+                .andExpect(jsonPath("$.data.attachmentDiff.unchanged.length()").value(1))
+                .andExpect(jsonPath("$.data.attachmentDiff.unchanged[0].fileName").value("keep.pdf"))
+                .andExpect(jsonPath("$.data.attachmentDiff.unchanged[0].id").value(versionAttachmentId(v2, "keep.pdf")))
+                .andExpect(jsonPath("$.data.attachmentDiff.unchanged[0].id").value(not(keepAtt)))
+                // 文本 ops 与标题差异形状不变（只增字段）
+                .andExpect(jsonPath("$.data.titleChanged").value(false))
+                .andExpect(jsonPath("$.data.ops").isArray())
+                .andReturn();
+        long addedId = Long.parseLong(JsonPath.read(
+                result.getResponse().getContentAsString(), "$.data.attachmentDiff.added[0].id").toString());
+        assertEquals(versionAttachmentId(v2, "new.pdf"), addedId);
+        assertEquals("new.pdf", attachmentMapper.selectById(addedId).getFileName());
+
+        // 「本地草稿 vs 当前内容」冲突对比没有版本附件可比：两个差异字段不下发
+        mockMvc.perform(post("/admin/kb/work/docs/" + docId + "/versions/diff-against-current")
+                        .header("token", edAToken).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"文件差异\",\"content\":\"<p>x</p>\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.imageDiff").doesNotExist())
+                .andExpect(jsonPath("$.data.attachmentDiff").doesNotExist());
+    }
+
+    private static String img(long imageId) {
+        return "<img src=\"/admin/kb/images/" + imageId + "\"/>";
+    }
+
+    private long versionAttachmentId(long versionId, String fileName) {
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM oa_attachment WHERE business_type = ? AND business_id = ? AND file_name = ? AND is_deleted = 0",
+                Long.class, KbBusinessTypes.KB_DOC_VERSION, versionId, fileName);
     }
 
     private static Map<String, Object> op(String type, String... blocks) {

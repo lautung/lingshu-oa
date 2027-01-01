@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.kb.repository.KbDocRepository;
 import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.repository.KbUserDeptRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
+import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
 import com.lautung.lingshu.oa.kb.version.repository.KbDocVersionRepository;
 import com.lautung.lingshu.oa.model.kb.KbBusinessTypes;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
@@ -66,19 +67,22 @@ public class KbDocVersionService {
     private final KbUserDeptRepository userDeptRepository;
     private final KbPermissionService permissionService;
     private final AttachmentService attachmentService;
+    private final KbContentSanitizer contentSanitizer;
 
     public KbDocVersionService(KbDocVersionRepository versionRepository,
                                KbDocRepository docRepository,
                                KbSpaceRepository spaceRepository,
                                KbUserDeptRepository userDeptRepository,
                                KbPermissionService permissionService,
-                               AttachmentService attachmentService) {
+                               AttachmentService attachmentService,
+                               KbContentSanitizer contentSanitizer) {
         this.versionRepository = versionRepository;
         this.docRepository = docRepository;
         this.spaceRepository = spaceRepository;
         this.userDeptRepository = userDeptRepository;
         this.permissionService = permissionService;
         this.attachmentService = attachmentService;
+        this.contentSanitizer = contentSanitizer;
     }
 
     // ---------------------------------------------------------------------
@@ -175,7 +179,7 @@ public class KbDocVersionService {
         return result;
     }
 
-    /** 版本详情：标题 / 正文 / 图片 id / 版本自有附件行。 */
+    /** 版本详情：标题 / 正文 / 图片 id / 版本自有附件行。正文回传前再消毒一次（读面输出消毒，不改快照行）。 */
     public KbDocVersionDetailVo getVersion(Long userId, Long docId, int versionNo) {
         requireReadableDoc(userId, docId, true);
         KbDocVersion version = requireVersion(docId, versionNo);
@@ -184,7 +188,7 @@ public class KbDocVersionService {
         vo.setVersionNo(version.getVersionNo());
         vo.setDocId(version.getDocId());
         vo.setTitle(version.getTitle());
-        vo.setContent(version.getContent());
+        vo.setContent(sanitizedForRead(version.getContent()));
         vo.setImageIds(KbDocVersionDigest.parseIds(version.getImageIds()));
         vo.setAttachments(attachmentService.listAttachedBusinessViews(
                         KbBusinessTypes.KB_DOC_VERSION, version.getId()).stream()
@@ -198,13 +202,20 @@ public class KbDocVersionService {
         return vo;
     }
 
-    /** 任意两版对比：标题差异 + 正文文本块级 ops（from = 来源版本号，to = 目标版本号）。 */
+    /** 任意两版对比：标题差异 + 正文文本块级 ops + 图片 / 附件差异（from = 来源版本号，to = 目标版本号）。 */
     public KbDocVersionDiffVo diff(Long userId, Long docId, int fromVersionNo, int toVersionNo) {
         requireReadableDoc(userId, docId, true);
         KbDocVersion from = requireVersion(docId, fromVersionNo);
         KbDocVersion to = requireVersion(docId, toVersionNo);
-        return diffOf(fromVersionNo, toVersionNo, from.getTitle(), from.getContent(),
+        KbDocVersionDiffVo vo = diffOf(fromVersionNo, toVersionNo, from.getTitle(), from.getContent(),
                 to.getTitle(), to.getContent());
+        // 文件差异（#649）：图片按 id、附件按 object_key（版本行是各版自有的行，行 id 不同、对象键相同）
+        vo.setImageDiff(KbDocVersionDiff.diffImages(
+                KbDocVersionDigest.parseIds(from.getImageIds()),
+                KbDocVersionDigest.parseIds(to.getImageIds())));
+        vo.setAttachmentDiff(KbDocVersionDiff.diffAttachments(
+                versionAttachmentFiles(from.getId()), versionAttachmentFiles(to.getId())));
+        return vo;
     }
 
     /** 本地未保存草稿 vs 文档当前内容（保存冲突后对比），鉴权 = 能读文档；不写任何数据。 */
@@ -230,6 +241,24 @@ public class KbDocVersionService {
         List<KbDocDiffOpVo> ops = KbDocVersionDiff.diffHtml(fromContent, toContent);
         vo.setOps(ops);
         return vo;
+    }
+
+    /** 某版本自有的附件行（{@code kb.doc.version}/{@code versionId}）连同对象键，供附件差异按对象键比较。 */
+    private List<KbDocVersionDiff.AttachmentFile> versionAttachmentFiles(Long versionId) {
+        return attachmentService.listAttachedBusinessObjectRefs(
+                        KbBusinessTypes.KB_DOC_VERSION, versionId).stream()
+                .map(ref -> new KbDocVersionDiff.AttachmentFile(ref.toView(), ref.objectKey()))
+                .toList();
+    }
+
+    /**
+     * 读面输出消毒（#649）：快照行是不可变历史，无法保证每一行都经过<b>当前</b>版本的消毒规则
+     * （规则会收紧；迁移回填直接复制存量正文）。历史正文只经客户端 {@code SafeRichText} 渲染，
+     * 这里再过一次 {@link KbContentSanitizer} 作纵深防御；只改回传值，不改快照行。
+     * {@code null} 原样回传（与 T08 合同一致：无正文就是 null）。
+     */
+    private String sanitizedForRead(String content) {
+        return content == null ? null : contentSanitizer.sanitize(content);
     }
 
     // ---------------------------------------------------------------------

@@ -1,12 +1,20 @@
 package com.lautung.lingshu.oa.kb.version.service;
 
+import com.lautung.lingshu.oa.process.attachment.AttachmentView;
+import com.lautung.lingshu.oa.vo.kb.KbDocAttachmentVo;
 import com.lautung.lingshu.oa.vo.kb.KbDocDiffOpVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocFileDiffVo;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Function;
 
 /**
  * 知识文档文本块级差异（#640 T08 / #648，ADR 0110）：diff 的唯一 owner。
@@ -144,6 +152,69 @@ public final class KbDocVersionDiff {
             pending.clear();
         }
         return type;
+    }
+
+    // ---------------------------------------------------------------------
+    // 文件差异（#640 T09 / #649）：图片按 id、附件按 object_key 判定同一文件
+    // ---------------------------------------------------------------------
+
+    /**
+     * 版本自有附件行及其对象键：{@code view.id} 是该版本的 {@code kb.doc.version} 行 id（下载用），
+     * {@code objectKey} 是「同一文件」的判定依据——版本行是发布时复制出的自有行，同一文件在两版里
+     * 行 id 不同、对象键相同。
+     */
+    public record AttachmentFile(AttachmentView view, String objectKey) {
+    }
+
+    /** 图片 id 集合差异：按 {@code kb_image.id} 比较，输出升序去重的新增 / 删除 / 未变三组。 */
+    public static KbDocFileDiffVo<Long> diffImages(Collection<Long> from, Collection<Long> to) {
+        return partition(from == null ? Set.of() : from, to == null ? Set.of() : to,
+                Function.identity(), Function.identity());
+    }
+
+    /**
+     * 附件差异：按 {@code objectKey} 判定同一文件（不是行 id）。「未变」与「新增」取目标侧的行，
+     * 「删除」取来源侧的行——每项都回传该侧自有的行 id 与文件名 / 类型 / 大小。
+     */
+    public static KbDocFileDiffVo<KbDocAttachmentVo> diffAttachments(Collection<AttachmentFile> from,
+                                                                       Collection<AttachmentFile> to) {
+        return partition(from == null ? List.of() : from, to == null ? List.of() : to,
+                AttachmentFile::objectKey,
+                file -> new KbDocAttachmentVo(file.view().id(), file.view().fileName(),
+                        file.view().contentType(), file.view().sizeBytes()));
+    }
+
+    /**
+     * 按 {@code keyOf} 分三组：只在 to 的进 added，只在 from 的进 removed，两侧都有的进 unchanged
+     * （取 to 侧的项）。输出按 key 升序，结果确定可复现；同一侧内 key 重复时保留先出现的一项。
+     */
+    private static <V, K extends Comparable<K>, T> KbDocFileDiffVo<T> partition(
+            Collection<V> from, Collection<V> to, Function<V, K> keyOf, Function<V, T> itemOf) {
+        Map<K, V> fromByKey = new TreeMap<>();
+        for (V value : from) {
+            K key = keyOf.apply(value);
+            if (key != null) {
+                fromByKey.putIfAbsent(key, value);
+            }
+        }
+        Map<K, V> toByKey = new TreeMap<>();
+        for (V value : to) {
+            K key = keyOf.apply(value);
+            if (key != null) {
+                toByKey.putIfAbsent(key, value);
+            }
+        }
+        KbDocFileDiffVo<T> diff = new KbDocFileDiffVo<>();
+        for (Map.Entry<K, V> entry : toByKey.entrySet()) {
+            (fromByKey.containsKey(entry.getKey()) ? diff.getUnchanged() : diff.getAdded())
+                    .add(itemOf.apply(entry.getValue()));
+        }
+        for (Map.Entry<K, V> entry : fromByKey.entrySet()) {
+            if (!toByKey.containsKey(entry.getKey())) {
+                diff.getRemoved().add(itemOf.apply(entry.getValue()));
+            }
+        }
+        return diff;
     }
 
     private static String normalize(String text) {

@@ -1,0 +1,362 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  KB_VERSION_STALE_NOTICE,
+  createKbVersionHistory,
+  resolveStaleVersionOpen,
+} from '@/config/kb-version'
+import { BusinessRequestFailure, PermissionRequestFailure } from '@/request/request-failure'
+
+const version = (versionNo, extra = {}) => ({
+  id: 100 + versionNo,
+  versionNo,
+  title: `V${versionNo} 标题`,
+  editorId: 1,
+  editorName: '张三',
+  publishTime: `2026-12-0${versionNo} 10:00:00`,
+  changeNote: null,
+  hasDigest: true,
+  ...extra,
+})
+
+const detail = (versionNo, extra = {}) => ({
+  id: 100 + versionNo,
+  versionNo,
+  docId: 7,
+  title: `V${versionNo} 标题`,
+  content: `<p>V${versionNo} 正文</p>`,
+  imageIds: [],
+  attachments: [],
+  editorId: 1,
+  editorName: '张三',
+  publishTime: `2026-12-0${versionNo} 10:00:00`,
+  changeNote: null,
+  ...extra,
+})
+
+const fileDiff = (added, removed, unchanged) => ({ added, removed, unchanged })
+const emptyFileDiff = () => fileDiff([], [], [])
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
+function harness(options = {}) {
+  const openedUrls = []
+  const notices = []
+  const adapter = {
+    listVersions: vi.fn(async () => [version(3), version(2), version(1)]),
+    getVersion: vi.fn(async (_docId, versionNo) => detail(versionNo)),
+    diffVersions: vi.fn(async (_docId, from, to) => ({
+      fromVersionNo: from,
+      toVersionNo: to,
+      titleChanged: false,
+      fromTitle: `V${from} 标题`,
+      toTitle: `V${to} 标题`,
+      ops: [{ type: 'equal', blocks: ['公共段'] }],
+      imageDiff: emptyFileDiff(),
+      attachmentDiff: emptyFileDiff(),
+    })),
+    getAttachmentDownloadUrl: vi.fn(async () => 'http://localhost/download/x'),
+    notify: vi.fn((type, message) => notices.push({ type, message })),
+    openUrl: vi.fn((url) => openedUrls.push(url)),
+    ...options,
+  }
+  const history = createKbVersionHistory(adapter)
+  return { history, adapter, openedUrls, notices }
+}
+
+afterEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('kb version history state machine', () => {
+  it('loads the version list for the doc and exposes it newest first', async () => {
+    const h = harness()
+    expect(await h.history.open(7, 3)).toBe(true)
+    expect(h.adapter.listVersions).toHaveBeenCalledTimes(1)
+    expect(h.adapter.listVersions).toHaveBeenCalledWith(7)
+    expect(h.history.isOpen.value).toBe(true)
+    expect(h.history.currentVersionNo.value).toBe(3)
+    expect(h.history.versions.value.map((item) => item.versionNo)).toEqual([3, 2, 1])
+    expect(h.history.view.value).toBe('list')
+    expect(h.history.versionsError.value).toBe('')
+  })
+
+  it('surfaces a 205 from the list read as the drawer error line without touching the drawer', async () => {
+    const h = harness({
+      listVersions: vi.fn(async () => {
+        throw new PermissionRequestFailure('没有操作权限')
+      }),
+    })
+    expect(await h.history.open(7, 3)).toBe(false)
+    expect(h.history.isOpen.value).toBe(true)
+    expect(h.history.versionsError.value).toBe('没有操作权限')
+    expect(h.history.versions.value).toEqual([])
+  })
+
+  it('retries the list after a failure and clears the error', async () => {
+    let fail = true
+    const h = harness({
+      listVersions: vi.fn(async () => {
+        if (fail) {
+          fail = false
+          throw new Error('版本读取失败')
+        }
+        return [version(1)]
+      }),
+    })
+    await h.history.open(7, 1)
+    expect(h.history.versionsError.value).toBe('版本读取失败')
+    expect(await h.history.reload()).toBe(true)
+    expect(h.history.versionsError.value).toBe('')
+    expect(h.history.versions.value.map((item) => item.versionNo)).toEqual([1])
+  })
+
+  it('loads a version detail on view and marks it historical against the current version', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    expect(await h.history.viewVersion(2)).toBe(true)
+    expect(h.adapter.getVersion).toHaveBeenCalledWith(7, 2)
+    expect(h.history.view.value).toBe('view')
+    expect(h.history.selected.value?.versionNo).toBe(2)
+    expect(h.history.isHistorical.value).toBe(true)
+    expect(await h.history.viewVersion(3)).toBe(true)
+    expect(h.history.isHistorical.value).toBe(false)
+  })
+
+  it('surfaces a 205 from the version detail and stays out of the historical view', async () => {
+    const h = harness({
+      getVersion: vi.fn(async () => {
+        throw new PermissionRequestFailure('没有操作权限')
+      }),
+    })
+    await h.history.open(7, 3)
+    expect(await h.history.viewVersion(2)).toBe(false)
+    expect(h.history.view.value).toBe('list')
+    expect(h.history.selected.value).toBe(null)
+    expect(h.history.selectedError.value).toBe('没有操作权限')
+  })
+
+  it('loads both versions and the diff for a comparison', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    await h.history.setCompareRange(1, 3)
+    expect(await h.history.loadCompare()).toBe(true)
+    expect(h.adapter.diffVersions).toHaveBeenCalledWith(7, 1, 3)
+    expect(h.adapter.getVersion).toHaveBeenCalledWith(7, 1)
+    expect(h.adapter.getVersion).toHaveBeenCalledWith(7, 3)
+    const compare = h.history.compare.value
+    expect(compare.fromVersionNo).toBe(1)
+    expect(compare.toVersionNo).toBe(3)
+    expect(compare.diff?.fromVersionNo).toBe(1)
+    expect(compare.fromDetail?.versionNo).toBe(1)
+    expect(compare.toDetail?.versionNo).toBe(3)
+    expect(h.history.view.value).toBe('compare')
+    expect(compare.error).toBe('')
+  })
+
+  it('switches between inline and side-by-side without reloading', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    await h.history.setCompareRange(1, 2)
+    await h.history.loadCompare()
+    expect(h.history.compareMode.value).toBe('side-by-side')
+    h.history.setCompareMode('inline')
+    expect(h.history.compareMode.value).toBe('inline')
+    expect(h.adapter.diffVersions).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses to compare the same version with itself', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    await h.history.setCompareRange(2, 2)
+    expect(h.history.canCompare.value).toBe(false)
+    expect(await h.history.loadCompare()).toBe(false)
+    expect(h.adapter.diffVersions).not.toHaveBeenCalled()
+  })
+
+  it('drops a late version detail that resolves after another version was selected', async () => {
+    const slow = deferred()
+    const fast = deferred()
+    const h = harness({
+      getVersion: vi.fn().mockReturnValueOnce(slow.promise).mockReturnValueOnce(fast.promise),
+    })
+    await h.history.open(7, 3)
+    const first = h.history.viewVersion(1)
+    const second = h.history.viewVersion(2)
+    fast.resolve(detail(2))
+    slow.resolve(detail(1))
+    expect(await first).toBe(false)
+    expect(await second).toBe(true)
+    expect(h.history.selected.value?.versionNo).toBe(2)
+  })
+
+  it('drops a late compare that resolves after the drawer was closed or the doc changed', async () => {
+    const slow = deferred()
+    const h = harness({ diffVersions: vi.fn().mockReturnValueOnce(slow.promise) })
+    await h.history.open(7, 3)
+    await h.history.setCompareRange(1, 2)
+    const pending = h.history.loadCompare()
+    h.history.close()
+    slow.resolve({
+      fromVersionNo: 1,
+      toVersionNo: 2,
+      titleChanged: false,
+      fromTitle: 'a',
+      toTitle: 'b',
+      ops: [],
+      imageDiff: emptyFileDiff(),
+      attachmentDiff: emptyFileDiff(),
+    })
+    expect(await pending).toBe(false)
+    expect(h.history.compare.value.diff).toBe(null)
+
+    await h.history.open(8, 1)
+    expect(h.history.currentVersionNo.value).toBe(1)
+    expect(h.history.versions.value.map((item) => item.versionNo)).toEqual([3, 2, 1])
+  })
+
+  it('surfaces a 205 from the diff as the compare error and keeps the view on compare', async () => {
+    const h = harness({
+      diffVersions: vi.fn(async () => {
+        throw new PermissionRequestFailure('没有操作权限')
+      }),
+    })
+    await h.history.open(7, 3)
+    await h.history.setCompareRange(1, 2)
+    expect(await h.history.loadCompare()).toBe(false)
+    expect(h.history.view.value).toBe('compare')
+    expect(h.history.compare.value.error).toBe('没有操作权限')
+    expect(h.history.compare.value.diff).toBe(null)
+  })
+
+  it('downloads removed files from the source and retained or added files from the destination', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    h.history.setCompareRange(3, 1)
+    await h.history.loadCompare()
+    await h.history.download({ id: 42 }, 'removed')
+    await h.history.download({ id: 43 }, 'added')
+    await h.history.download({ id: 44 }, 'unchanged')
+    expect(h.adapter.getAttachmentDownloadUrl.mock.calls).toEqual([
+      [103, 42],
+      [101, 43],
+      [101, 44],
+    ])
+  })
+
+  it('downloads a historical attachment with the version-row business key and validates the url', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    await h.history.viewVersion(2)
+    const attachment = {
+      id: 55,
+      fileName: 'old.pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 10,
+    }
+    h.history.selected.value.attachments = [attachment]
+    expect(await h.history.download(attachment)).toBe(true)
+    expect(h.adapter.getAttachmentDownloadUrl).toHaveBeenCalledTimes(1)
+    expect(h.adapter.getAttachmentDownloadUrl).toHaveBeenCalledWith(102, 55)
+    expect(h.openedUrls).toEqual(['http://localhost/download/x'])
+  })
+
+  it('shows a download permission failure inside the current panel', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    await h.history.viewVersion(2)
+    h.adapter.getAttachmentDownloadUrl.mockRejectedValueOnce(
+      new PermissionRequestFailure('没有操作权限'),
+    )
+    expect(await h.history.download({ id: 33 })).toBe(false)
+    expect(h.history.downloadError.value).toBe('没有操作权限')
+    h.history.backToList()
+    expect(h.history.downloadError.value).toBe('')
+  })
+
+  it('refuses to open an unsafe historical attachment url', async () => {
+    const h = harness({ getAttachmentDownloadUrl: vi.fn(async () => 'javascript:alert(1)') })
+    await h.history.open(7, 3)
+    await h.history.viewVersion(2)
+    expect(await h.history.download({ id: 55, fileName: 'x', sizeBytes: 1 })).toBe(false)
+    expect(h.openedUrls).toEqual([])
+    expect(h.notices[0].type).toBe('error')
+  })
+
+  it('does not open a late download after the selected version changed', async () => {
+    const slow = deferred()
+    const h = harness({ getAttachmentDownloadUrl: vi.fn().mockReturnValueOnce(slow.promise) })
+    await h.history.open(7, 3)
+    await h.history.viewVersion(2)
+    const pending = h.history.download({ id: 55, fileName: 'x', sizeBytes: 1 })
+    h.history.backToList()
+    slow.resolve('http://localhost/download/late')
+    expect(await pending).toBe(false)
+    expect(h.openedUrls).toEqual([])
+  })
+
+  it('back to list clears the selected version and its error', async () => {
+    const h = harness()
+    await h.history.open(7, 3)
+    await h.history.viewVersion(2)
+    h.history.backToList()
+    expect(h.history.view.value).toBe('list')
+    expect(h.history.selected.value).toBe(null)
+    expect(h.history.selectedError.value).toBe('')
+  })
+})
+
+describe('stale version deep link (D17)', () => {
+  const detailFor = (extra = {}) => ({
+    id: 7,
+    spaceId: 1,
+    title: '当前标题',
+    content: '<p>当前正文</p>',
+    status: 1,
+    currentVersion: 3,
+    revision: 2,
+    canEdit: true,
+    ...extra,
+  })
+
+  it('opens normally when the requested version is the current one', () => {
+    const result = resolveStaleVersionOpen(detailFor({ currentVersion: 2 }), 2)
+    expect(result).toEqual({ kind: 'current' })
+  })
+
+  it('opens the historical view for editors when the requested version is not current', () => {
+    const result = resolveStaleVersionOpen(detailFor(), 2)
+    expect(result).toEqual({ kind: 'history', requestedVersionNo: 2, currentVersionNo: 3 })
+  })
+
+  it('only tells readers that the version was updated and never requests history', () => {
+    const result = resolveStaleVersionOpen(detailFor({ canEdit: false }), 2)
+    expect(result).toEqual({
+      kind: 'stale',
+      requestedVersionNo: 2,
+      currentVersionNo: 3,
+      notice: KB_VERSION_STALE_NOTICE(3),
+    })
+    expect(resolveStaleVersionOpen(detailFor({ currentVersion: 0, canEdit: false }), 1).kind).toBe(
+      'stale',
+    )
+  })
+
+  it('treats a missing or malformed version parameter as no request', () => {
+    expect(resolveStaleVersionOpen(detailFor(), null)).toEqual({ kind: 'current' })
+    expect(resolveStaleVersionOpen(detailFor(), 0)).toEqual({ kind: 'current' })
+    expect(resolveStaleVersionOpen(detailFor(), 'abc')).toEqual({ kind: 'current' })
+  })
+
+  it('recognizes a business 201 as a named version failure', () => {
+    const failure = new BusinessRequestFailure('retryable', '文档版本不存在', 201)
+    expect(failure.businessCode).toBe(201)
+  })
+})

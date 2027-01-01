@@ -258,6 +258,20 @@ public class AttachmentService {
     }
 
     /**
+     * 业务域内部读取已确认附件及其对象键（#649，ADR 0110）：供「跨版本复用文件」的业务键判定同一文件
+     * （如知识文档版本附件按 {@code objectKey} 比较）。{@link AttachmentView} 刻意不带对象键，
+     * 这里是只读投影，不另复制一份 Mapper；调用方已完成权限校验。
+     */
+    public List<AttachmentObjectRef> listAttachedBusinessObjectRefs(String businessType, Long businessId) {
+        if (!StringUtils.hasText(businessType) || businessId == null) {
+            return List.of();
+        }
+        return attachmentRepository.listAttachedByBusiness(businessType.trim(), businessId).stream()
+                .map(AttachmentObjectRef::from)
+                .toList();
+    }
+
+    /**
      * 业务域内部批量读取多行已确认附件（#504，低 228-1）：一次查询按 business_id 分组返回，
      * 空集合短回路不查库；组内保持按附件 id 升序。
      */

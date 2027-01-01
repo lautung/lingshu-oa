@@ -1,6 +1,9 @@
 package com.lautung.lingshu.oa.kb.version.service;
 
+import com.lautung.lingshu.oa.process.attachment.AttachmentView;
+import com.lautung.lingshu.oa.vo.kb.KbDocAttachmentVo;
 import com.lautung.lingshu.oa.vo.kb.KbDocDiffOpVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocFileDiffVo;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -75,6 +78,59 @@ class KbDocVersionDiffTest {
         assertEquals(3000, ops.get(0).getBlocks().size());
         assertEquals("insert", ops.get(1).getType());
         assertEquals(3000, ops.get(1).getBlocks().size());
+    }
+
+    @Test
+    void imageDiffPartitionsIdsIntoAddedRemovedAndUnchanged() {
+        // V1 引用 [1,2,3]，V2 引用 [2,3,4,5]：2/3 两版共有，1 只在 V1（删除），4/5 只在 V2（新增）
+        KbDocFileDiffVo<Long> diff = KbDocVersionDiff.diffImages(List.of(3L, 1L, 2L), List.of(5L, 2L, 4L, 3L));
+        assertEquals(List.of(4L, 5L), diff.getAdded());
+        assertEquals(List.of(1L), diff.getRemoved());
+        assertEquals(List.of(2L, 3L), diff.getUnchanged());
+
+        // 空集：一侧为空就是整删 / 整插；两侧都空三组都空
+        KbDocFileDiffVo<Long> fromEmpty = KbDocVersionDiff.diffImages(List.of(), List.of(7L));
+        assertEquals(List.of(7L), fromEmpty.getAdded());
+        assertEquals(List.of(), fromEmpty.getRemoved());
+        assertEquals(List.of(), fromEmpty.getUnchanged());
+        KbDocFileDiffVo<Long> bothEmpty = KbDocVersionDiff.diffImages(null, null);
+        assertEquals(List.of(), bothEmpty.getAdded());
+        assertEquals(List.of(), bothEmpty.getRemoved());
+        assertEquals(List.of(), bothEmpty.getUnchanged());
+    }
+
+    @Test
+    void attachmentDiffMatchesByObjectKeyNotByRowIdAndKeepsEachSidesOwnRow() {
+        // 版本附件行是发布时复制出的自有行：同一个文件在 V1 与 V2 是两行不同的 id、同一 object_key。
+        // 「同一文件」必须按 object_key 判定；差异项回传各侧自有的行 id（供历史附件下载）。
+        AttachmentView keepV1 = new AttachmentView(11L, "keep.pdf", "application/pdf", 10L, null);
+        AttachmentView keepV2 = new AttachmentView(21L, "keep-renamed.pdf", "application/pdf", 10L, null);
+        AttachmentView goneV1 = new AttachmentView(12L, "old.pdf", "application/pdf", 20L, null);
+        AttachmentView newV2 = new AttachmentView(22L, "new.pdf", "application/pdf", 30L, null);
+
+        KbDocFileDiffVo<KbDocAttachmentVo> diff = KbDocVersionDiff.diffAttachments(
+                List.of(file(keepV1, "obj/keep"), file(goneV1, "obj/old")),
+                List.of(file(keepV2, "obj/keep"), file(newV2, "obj/new")));
+
+        assertEquals(List.of(22L), diff.getAdded().stream().map(KbDocAttachmentVo::getId).toList());
+        assertEquals(List.of(12L), diff.getRemoved().stream().map(KbDocAttachmentVo::getId).toList());
+        // 未变组取目标侧（to）的行：下载历史附件时要的是该版本自有的行 id
+        assertEquals(List.of(21L), diff.getUnchanged().stream().map(KbDocAttachmentVo::getId).toList());
+        assertEquals("keep-renamed.pdf", diff.getUnchanged().get(0).getFileName());
+        assertEquals("application/pdf", diff.getUnchanged().get(0).getContentType());
+        assertEquals(10L, diff.getUnchanged().get(0).getSizeBytes());
+    }
+
+    @Test
+    void attachmentDiffTreatsNullAsEmptyAndOutputsEmptyGroups() {
+        KbDocFileDiffVo<KbDocAttachmentVo> diff = KbDocVersionDiff.diffAttachments(null, List.of());
+        assertEquals(List.of(), diff.getAdded());
+        assertEquals(List.of(), diff.getRemoved());
+        assertEquals(List.of(), diff.getUnchanged());
+    }
+
+    private static KbDocVersionDiff.AttachmentFile file(AttachmentView view, String objectKey) {
+        return new KbDocVersionDiff.AttachmentFile(view, objectKey);
     }
 
     private static KbDocDiffOpVo op(String type, String... blocks) {

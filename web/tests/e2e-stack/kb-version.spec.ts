@@ -1,0 +1,113 @@
+import { test, expect } from './helpers/fixtures'
+import { PASSWORD } from './helpers/oracle'
+import { randomToken } from './helpers/stack'
+import { uiLoginByApiExpectWork } from './helpers/ui'
+
+test('历史版本安全展示、文件保留及撤权、归档、删除后拒绝签发', async ({
+  page,
+  oracle,
+  request,
+}) => {
+  const spaces = '/admin/kb/spaces'
+  const docs = '/admin/kb/work/docs'
+  const files = '/admin/attachments'
+  const adminId = await oracle.userId('admin', 'admin')
+  const aliceId = await oracle.userId('admin', 'alice')
+  const space = await oracle.call<{ id: number }>('admin', 'post', `${spaces}/save`, {
+    name: `历史-${randomToken()}`,
+    visibility: 'ALL_READ',
+    adminUserIds: [adminId],
+  })
+  const archive = (status: number) =>
+    oracle.call('admin', 'post', `${spaces}/${space.id}/status/${status}`)
+  let archived = false
+  let liveDoc: string | undefined
+  try {
+    const doc = await oracle.call<{ id: number }>('admin', 'post', docs, {
+      spaceId: space.id,
+      parentId: 0,
+      title: '初稿',
+      status: 0,
+      content: '<p><strong>历史正文</strong></p><script>window.kbInjected=true</script>',
+    })
+    const path = `${docs}/${doc.id}`
+    liveDoc = path
+    const data = Buffer.from('kb-history')
+    const grant = await oracle.call<{
+      attachmentId: number
+      uploadUrl: string
+      headers: Record<string, string>
+    }>('admin', 'post', `${files}/uploads`, {
+      businessType: 'kb.doc',
+      businessId: doc.id,
+      fileName: 'history.txt',
+      contentType: 'text/plain',
+      sizeBytes: data.length,
+    })
+    const put = await request.put(grant.uploadUrl, { data, headers: grant.headers })
+    expect(put.ok()).toBeTruthy()
+    await oracle.call('admin', 'post', `${files}/${grant.attachmentId}/complete`)
+    await oracle.call('admin', 'post', `${path}/publish`)
+    await oracle.call(
+      'admin',
+      'delete',
+      `${files}/businesses/kb.doc/${doc.id}/${grant.attachmentId}`,
+    )
+    await oracle.call('admin', 'put', docs, {
+      id: doc.id,
+      title: '新版',
+      content: '<p>当前正文</p>',
+      status: 1,
+    })
+    const version = `${path}/versions/1`
+    const snapshot = await oracle.call<{ id: number; attachments: { id: number }[] }>(
+      'admin',
+      'get',
+      version,
+    )
+    const download = `${files}/businesses/kb.doc.version/${snapshot.id}/${snapshot.attachments[0].id}/download-url`
+    const denied = async (user: string) => {
+      expect(await oracle.codeOf(user, 'get', version)).toBe(205)
+      expect(await oracle.codeOf(user, 'post', download)).toBe(205)
+    }
+    await denied('alice')
+    const member = await oracle.call<{ id: number }>('admin', 'put', `${path}/members`, {
+      targetType: 'USER',
+      targetId: aliceId,
+      role: 'EDIT',
+    })
+    const signed = await oracle.call<{ downloadUrl: string }>('alice', 'post', download)
+    expect(await (await request.get(signed.downloadUrl)).body()).toEqual(data)
+    await uiLoginByApiExpectWork(page, 'alice', PASSWORD)
+    const link = `/work/kb?docId=${doc.id}&version=1`
+    await page.goto(link)
+    const drawer = page.getByRole('dialog', { name: '版本历史' })
+    await expect(drawer.locator('strong').filter({ hasText: '历史正文' })).toBeVisible()
+    await expect(drawer.locator('script')).toHaveCount(0)
+    await expect(drawer.getByText('history.txt')).toBeVisible()
+    await drawer.getByRole('button', { name: '返回列表' }).click()
+    await drawer.getByRole('button', { name: '对比版本' }).click()
+    await drawer.getByRole('button', { name: '开始对比' }).click()
+    await expect(drawer.getByLabel('并排对比')).toContainText('history.txt')
+    await drawer.getByRole('button', { name: '行内' }).click()
+    await expect(drawer.getByLabel('行内对比')).toContainText('已删除')
+    await oracle.call('admin', 'delete', `${path}/members/${member.id}`)
+    await denied('alice')
+    await page.reload()
+    await expect(page.getByText('当前正文')).toBeVisible()
+    await expect(page.getByText('历史正文')).toHaveCount(0)
+    await archive(0)
+    archived = true
+    await denied('admin')
+    await archive(1)
+    archived = false
+    await oracle.call('admin', 'delete', path)
+    liveDoc = undefined
+    expect(await oracle.codeOf('admin', 'post', download)).toBe(205)
+    expect(await oracle.codeOf('admin', 'get', version)).toBe(201)
+  } finally {
+    if (archived) await archive(1)
+    if (liveDoc) await oracle.call('admin', 'delete', liveDoc)
+    await oracle.call('admin', 'delete', `${spaces}/remove/${space.id}`)
+  }
+})

@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.db;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.PostgresTestDatabase;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.ProcessEngine;
@@ -316,8 +317,7 @@ class PostgresProcessEngineDbIntegration {
     }
 
     private long count(String sql) {
-        Long value = jdbcTemplate.queryForObject(sql, Long.class);
-        return value == null ? 0L : value;
+        return PostgresTestFixtures.countLong(jdbcTemplate, sql);
     }
 
     private static List<String> engineTables(String database, String prefix) throws SQLException {

@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.db;
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -547,11 +548,11 @@ class PostgresKbDbIntegration {
     }
 
     private String adminToken() {
-        return authTokens.token(1L, "admin");
+        return PostgresTestFixtures.adminToken(authTokens);
     }
 
     private String token(long userId, String username) {
-        return authTokens.token(userId, username);
+        return PostgresTestFixtures.token(authTokens, userId, username);
     }
 
     private void resetFixtures() {

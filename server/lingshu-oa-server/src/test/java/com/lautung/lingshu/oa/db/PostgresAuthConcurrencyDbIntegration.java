@@ -1,10 +1,11 @@
 package com.lautung.lingshu.oa.db;
 
-import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.PostgresConcurrencySupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures.Outcome;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,7 +19,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -55,18 +55,7 @@ class PostgresAuthConcurrencyDbIntegration {
 
     @AfterEach
     void cleanFixtures() {
-        jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id IN "
-                + "(SELECT id FROM sys_role WHERE role_code LIKE 'pgcc_%')");
-        jdbcTemplate.update("DELETE FROM sys_user_role WHERE user_id IN "
-                + "(SELECT id FROM sys_user WHERE username LIKE 'pgcc_%') "
-                + "OR role_id IN (SELECT id FROM sys_role WHERE role_code LIKE 'pgcc_%')");
-        jdbcTemplate.update("DELETE FROM sys_role_dept WHERE role_id IN "
-                + "(SELECT id FROM sys_role WHERE role_code LIKE 'pgcc_%')");
-        jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE 'pgcc_%'");
-        jdbcTemplate.update("DELETE FROM sys_role WHERE role_code LIKE 'pgcc_%'");
-        jdbcTemplate.update("DELETE FROM sys_dept WHERE name LIKE 'PGCC%'");
-        jdbcTemplate.update("DELETE FROM sys_oper_log WHERE oper_name LIKE 'pgcc_%'");
-        jdbcTemplate.update("DELETE FROM sys_login_log WHERE username LIKE 'pgcc_%'");
+        PostgresTestFixtures.cleanIdentityFixtures(jdbcTemplate, "pgcc_%", "pgcc_%", "PGCC%");
     }
 
     @Test
@@ -479,19 +468,11 @@ class PostgresAuthConcurrencyDbIntegration {
     }
 
     private Outcome readOutcome(MvcResult result) {
-        try {
-            String body = result.getResponse().getContentAsString();
-            Integer code = JsonPath.read(body, "$.code");
-            String message = body.contains("\"message\"") ? JsonPath.read(body, "$.message") : null;
-            return new Outcome(result.getResponse().getStatus(), code, message);
-        } catch (Exception e) {
-            throw new IllegalStateException("无法解析响应: HTTP " + result.getResponse().getStatus(), e);
-        }
+        return PostgresTestFixtures.readOutcome(result);
     }
 
     private void assertNoErrors(List<Throwable> errors) {
-        List<Throwable> failures = errors.stream().filter(Objects::nonNull).toList();
-        assertTrue(failures.isEmpty(), "并发动作出现异常: " + failures);
+        PostgresTestFixtures.assertNoErrors(errors);
     }
 
     private long saveUser(String token, String username) throws Exception {
@@ -521,12 +502,7 @@ class PostgresAuthConcurrencyDbIntegration {
     }
 
     private String login(String username, String password) throws Exception {
-        MvcResult result = mockMvc.perform(post("/admin/system/index/login")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}"))
-                .andReturn();
-        assertEquals(200, result.getResponse().getStatus());
-        return JsonPath.read(result.getResponse().getContentAsString(), "$.data.token");
+        return PostgresTestFixtures.login(mockMvc, username, password);
     }
 
     private long deptId(String name) {
@@ -545,9 +521,6 @@ class PostgresAuthConcurrencyDbIntegration {
     }
 
     private int count(String sql) {
-        return jdbcTemplate.queryForObject(sql, Integer.class);
-    }
-
-    private record Outcome(int httpStatus, int code, String message) {
+        return PostgresTestFixtures.count(jdbcTemplate, sql);
     }
 }

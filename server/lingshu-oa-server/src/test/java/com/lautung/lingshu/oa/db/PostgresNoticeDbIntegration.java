@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.notice.service.NoticeService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -261,10 +262,10 @@ class PostgresNoticeDbIntegration {
     }
 
     private String adminToken() {
-        return authTokens.token(1L, "admin");
+        return PostgresTestFixtures.adminToken(authTokens);
     }
 
     private String token(long userId, String username) {
-        return authTokens.token(userId, username);
+        return PostgresTestFixtures.token(authTokens, userId, username);
     }
 }

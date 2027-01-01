@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.attachment.AttachmentService;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresDbIntegrationTest;
+import com.lautung.lingshu.oa.support.PostgresTestFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -490,7 +491,7 @@ class PostgresAttachmentDbIntegration {
     }
 
     private String token(long userId, String username) {
-        return authTokens.token(userId, username);
+        return PostgresTestFixtures.token(authTokens, userId, username);
     }
 
     private String lastUploadUrl;

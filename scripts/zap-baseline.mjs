@@ -23,7 +23,9 @@ import { fileURLToPath } from 'node:url'
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const DEFAULT_API_HOST = 'localhost:8800'
 const CLIENT_ORIGIN = (process.env.DEMO_ORIGIN || 'http://localhost:9530').replace(/\/$/, '')
-const API_ORIGIN = (process.env.API_ORIGIN || 'http://localhost:8800').replace(/\/$/, '')
+const API_ORIGIN = (
+  process.env.API_ORIGIN || `http://localhost:${process.env.SERVER_PORT || 8800}`
+).replace(/\/$/, '')
 const ZAP_HOME = process.env.ZAP_HOME || '/tmp/zap/ZAP_2.17.0'
 const ZAP_PORT = Number(process.env.ZAP_PORT || 8090)
 const ZAP_BASE = `http://127.0.0.1:${ZAP_PORT}`

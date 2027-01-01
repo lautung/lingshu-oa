@@ -14,6 +14,7 @@ public class TestAttachmentObjectStore implements AttachmentObjectStore {
     private Duration lastDownloadTtl;
     private int copyAttempts;
     private int failOnCopyAttempt = -1;
+    private volatile boolean failNextDelete;
 
     @Override
     public String presignUpload(String key, String contentType, Duration ttl) {
@@ -41,6 +42,10 @@ public class TestAttachmentObjectStore implements AttachmentObjectStore {
 
     @Override
     public void delete(String key) {
+        if (failNextDelete) {
+            failNextDelete = false;
+            throw new IllegalStateException("Object delete failed for test");
+        }
         objects.remove(key);
     }
 
@@ -71,6 +76,10 @@ public class TestAttachmentObjectStore implements AttachmentObjectStore {
         failOnCopyAttempt = attempt;
     }
 
+    public void failNextDelete() {
+        failNextDelete = true;
+    }
+
     public int copyAttempts() {
         return copyAttempts;
     }
@@ -81,5 +90,6 @@ public class TestAttachmentObjectStore implements AttachmentObjectStore {
         lastDownloadTtl = null;
         copyAttempts = 0;
         failOnCopyAttempt = -1;
+        failNextDelete = false;
     }
 }

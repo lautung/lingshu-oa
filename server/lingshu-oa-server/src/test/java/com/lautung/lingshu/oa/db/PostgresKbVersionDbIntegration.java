@@ -255,6 +255,56 @@ class PostgresKbVersionDbIntegration {
                 .header("token", editor)).andExpect(jsonPath("$.code").value(200));
     }
 
+    @Test
+    void uploadConfirmedAfterConcurrentRemoveWithUndeletedTempObjectDoesNotResurrect() throws Exception {
+        String editor = token(EDITOR_A, "pgkbv_eda");
+        long docId = createPublished(EDITOR_A, "并发附件移除", "<p>旧</p>");
+        long pending = prepareUpload(editor, docId, "race.pdf", 32);
+        objectStore.failNextDelete();
+        try (var pool = Executors.newFixedThreadPool(2);
+             var connection = jdbcTemplate.getDataSource().getConnection();
+             var statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            statement.execute("SELECT id FROM kb_space WHERE id = " + spaceId + " FOR UPDATE");
+            Future<MvcResult> removing = pool.submit(() -> mockMvc.perform(delete(
+                            "/admin/attachments/businesses/kb.doc/" + docId + "/" + pending)
+                            .header("token", editor)).andReturn());
+            awaitLockWaiters(1);
+            Future<MvcResult> confirming = pool.submit(() -> mockMvc.perform(post(
+                            "/admin/attachments/" + pending + "/complete")
+                            .header("token", editor)).andReturn());
+            awaitLockWaiters(2);
+            connection.commit();
+            MvcResult removeResult = removing.get(10, TimeUnit.SECONDS);
+            MvcResult confirmResult = confirming.get(10, TimeUnit.SECONDS);
+            assertEquals(200, (int) JsonPath.read(removeResult.getResponse().getContentAsString(), "$.code"));
+            assertEquals(205, (int) JsonPath.read(confirmResult.getResponse().getContentAsString(), "$.code"),
+                    "锁后必须重读附件状态，不得复活已 DELETED 的附件");
+            assertEquals(Attachment.DELETED, attachmentMapper.selectById(pending).getStatus());
+            mockMvc.perform(post("/admin/attachments/businesses/kb.doc/" + docId + "/" + pending + "/download-url")
+                            .header("token", editor))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(205))
+                    .andExpect(jsonPath("$.message").value("没有操作权限"));
+        }
+    }
+
+    private void awaitLockWaiters(int expected) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            int waiters = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM pg_stat_activity
+                    WHERE datname = current_database() AND pid <> pg_backend_pid()
+                        AND wait_event_type = 'Lock' AND query ILIKE '%kb_space%'
+                    """, Integer.class);
+            if (waiters >= expected) {
+                return;
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("等待 " + expected + " 个会话阻塞在 kb_space 锁上超时");
+    }
+
     private void awaitBlockedOrFinished(Future<?> operation, String table) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!operation.isDone()) {

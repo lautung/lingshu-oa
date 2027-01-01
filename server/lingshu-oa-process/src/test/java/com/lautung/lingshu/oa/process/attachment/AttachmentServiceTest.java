@@ -163,6 +163,30 @@ class AttachmentServiceTest {
     }
 
     @Test
+    void completeUploadRechecksAttachmentStatusAfterAcquiringBusinessLock() {
+        Attachment uploading = uploading(1L, 1L);
+        uploading.setBusinessType("kb.doc");
+        uploading.setBusinessId(99L);
+        Attachment removedWhileWaitingForLock = uploading(1L, 1L);
+        removedWhileWaitingForLock.setBusinessType("kb.doc");
+        removedWhileWaitingForLock.setBusinessId(99L);
+        removedWhileWaitingForLock.setStatus(Attachment.DELETED);
+        BusinessAttachmentAccessPort port = mock(BusinessAttachmentAccessPort.class);
+        when(businessAccessRegistry.get("kb.doc")).thenReturn(port);
+        when(port.canUpload(user, 99L)).thenReturn(true);
+        when(attachmentRepository.getById(1L)).thenReturn(uploading);
+        when(attachmentRepository.getByIdForUpdate(1L)).thenReturn(removedWhileWaitingForLock);
+        when(objectStore.head("pending/storage-1"))
+                .thenReturn(new AttachmentObjectStore.StoredObject(10L, "text/plain"));
+
+        assertEquals(205, code(() -> service.completeUpload(user, 1L)));
+
+        verify(port).lockForWrite(99L);
+        verify(attachmentRepository, never()).updateById(any());
+        verify(objectStore, never()).copy(any(), any());
+    }
+
+    @Test
     void completeUploadMovesTheDraftToPending() {
         Attachment attachment = uploading(1L, 1L);
         when(attachmentRepository.getById(1L)).thenReturn(attachment);

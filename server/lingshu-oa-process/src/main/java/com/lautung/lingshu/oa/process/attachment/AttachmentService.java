@@ -113,10 +113,7 @@ public class AttachmentService {
     @Transactional
     public AttachmentView completeUpload(SysUser user, Long attachmentId) {
         Attachment attachment = attachmentRepository.getById(attachmentId);
-        if (attachment == null || !user.getId().equals(attachment.getOwnerUserId())
-                || !Attachment.UPLOADING.equals(attachment.getStatus())) {
-            throw denied();
-        }
+        requireUploadingByOwner(user, attachment);
         if (attachment.getUploadExpiresAt() != null && attachment.getUploadExpiresAt().before(new Date())) {
             throw new BusinessException(201, "附件上传凭证已过期，请重新选择文件");
         }
@@ -127,6 +124,8 @@ public class AttachmentService {
             }
         } else if (attachment.getBusinessType() != null) {
             requireBusinessUploadAllowed(user, attachment.getBusinessType(), attachment.getBusinessId());
+            attachment = attachmentRepository.getByIdForUpdate(attachmentId);
+            requireUploadingByOwner(user, attachment);
             requireWithinBusinessAttachmentLimit(attachment.getBusinessType(), attachment.getBusinessId(), true);
         }
 
@@ -440,6 +439,13 @@ public class AttachmentService {
         }
         port.lockForWrite(businessId);
         if (!port.canUpload(user, businessId)) {
+            throw denied();
+        }
+    }
+
+    private void requireUploadingByOwner(SysUser user, Attachment attachment) {
+        if (attachment == null || !user.getId().equals(attachment.getOwnerUserId())
+                || !Attachment.UPLOADING.equals(attachment.getStatus())) {
             throw denied();
         }
     }

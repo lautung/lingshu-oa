@@ -33,6 +33,13 @@ public class AttachmentRepository extends CrudRepository<AttachmentMapper, Attac
                 .last("FOR UPDATE"));
     }
 
+    /** 按 id 锁定读（FOR UPDATE）：避开会话一级缓存并锁定附件行，供业务锁获锁后复核最新状态。 */
+    public Attachment getByIdForUpdate(Long id) {
+        return baseMapper.selectOne(new LambdaQueryWrapper<Attachment>()
+                .eq(Attachment::getId, id)
+                .last("FOR UPDATE"));
+    }
+
     /** 草稿内待绑定附件，按 id 升序。 */
     public List<Attachment> listPendingDraft(Long ownerUserId, String draftId, Date createdAfter) {
         return baseMapper.selectList(new LambdaQueryWrapper<Attachment>()

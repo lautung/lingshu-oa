@@ -132,11 +132,13 @@ class DemoMigrationContractTest {
                     "SELECT COUNT(*) FROM sys_post WHERE post_code IN ('demo-specialist', 'demo-manager') "
                             + "AND status = 1 AND is_deleted = 0")));
 
-            // 三条在职档案对齐演示部门与各自单值主岗位。
+            // 三条在职档案对齐演示部门与各自单值主岗位；原始迁移把入职日写成当年 1 月 5 日，
+            // 1 月 1–4 日会晚于 CURRENT_DATE（运行时由 DemoHrSeeder 重锚，见 DemoHrSeederTest，#633）。
             assertEquals(3, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM hr_employee e JOIN sys_dept d ON d.id = e.dept_id "
                             + "WHERE e.employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
-                            + "AND d.name = '演示部门' AND e.status = 1 AND e.hire_date <= CURRENT_DATE "
+                            + "AND d.name = '演示部门' AND e.status = 1 "
+                            + "AND e.hire_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE) "
                             + "AND e.is_deleted = 0")));
             // 每条档案都挂且只挂一个主岗位：alice/carol 演示专员、bob 演示主管。
             assertEquals(3, intValue(statement.executeQuery(

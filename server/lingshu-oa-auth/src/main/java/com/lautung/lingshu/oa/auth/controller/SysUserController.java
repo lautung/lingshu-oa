@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -83,6 +84,7 @@ public class SysUserController {
     public Result index(@PathVariable Long page,
                         @PathVariable Long limit,
                         SysUserQueryVo sysUserQueryVo) {
+        validateTimeRange(sysUserQueryVo);
         //创建page对象
         Page<SysUser> pageParam = PageWindow.of(page, limit);
 
@@ -107,6 +109,7 @@ public class SysUserController {
     @OperLog(title = "用户·导出", businessType = BusinessType.OTHER)
     @GetMapping("export")
     public void export(SysUserQueryVo sysUserQueryVo, HttpServletResponse response) throws IOException {
+        validateTimeRange(sysUserQueryVo);
         DataScope scope = dataScopeResolver.resolve(LoginUserInfoHelper.getUserId());
         String filename = "sys-user-"
                 + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
@@ -247,5 +250,13 @@ public class SysUserController {
         return Result.ok();
     }
 
+
+    private void validateTimeRange(SysUserQueryVo query) {
+        try {
+            query.validateTimeRange();
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(201, invalid.getMessage());
+        }
+    }
 }
 

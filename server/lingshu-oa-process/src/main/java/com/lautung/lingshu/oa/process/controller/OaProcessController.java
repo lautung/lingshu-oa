@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process.controller;
 
 
 import com.lautung.lingshu.oa.auth.datascope.DataScopeResolver;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.model.system.DataScope;
@@ -44,11 +45,20 @@ public class OaProcessController {
     public Result index(@PathVariable Long page,
                         @PathVariable Long limit,
                         ProcessQueryVo processQueryVo) {
+        validateTimeRange(processQueryVo);
         Page<ProcessVo> pageParam = PageWindow.of(page, limit);
         // 数据范围按发起人解析（ADR 0053/0057）；解析失败（无角色/无部门）是零行，不是全部。
         DataScope scope = dataScopeResolver.resolve(LoginUserInfoHelper.getUserId());
         IPage<ProcessVo> pageModel =
                 approvalListReader.instanceQuery(pageParam, processQueryVo, scope);
         return Result.ok(pageModel);
+    }
+
+    private void validateTimeRange(ProcessQueryVo query) {
+        try {
+            query.validateTimeRange();
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(201, invalid.getMessage());
+        }
     }
 }

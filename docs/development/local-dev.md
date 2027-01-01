@@ -50,3 +50,7 @@ mysql -uroot -proot -h127.0.0.1 -e 'CREATE DATABASE IF NOT EXISTS `lingshu_oa` C
 演示 profile 的种子分两类：结构性行由 Flyway 迁移（`db/demo-migration/`）只种一次；**带「今天」语义的行**（日程/会议室预约、人事的待入职档案、30 天内到期合同，以及落在未来的在职档案入职日）由 `demo/DemoScheduleSeeder`、`demo/DemoHrSeeder` 在每次启动时按业务今天重锚（只更新不插入，判重键是标题/工号/备注）。因此长期存活的本地卷不会让这些演示数据过期，不需要为了它们 `down --volumes`。
 
 种子登录账号：**用户名 `admin` / 密码 `111111`**（初始密码使用 BCrypt；旧 MD5 密码会在首次成功登录后升级为 BCrypt；`admin` 通过种子角色「配置管理员」获得配置菜单权限，`userId=1` 不再特殊）。配置类接口由服务端 `configurationMenuGate` 按菜单授予统一判定；`user` 种子没有配置角色，只用于办事。生产环境需启用 `prod` profile，并通过 `JWT_SECRET` 注入至少 64 字节的 JWT 签名密钥。
+
+## 本地 Node 版本
+
+仓库基线是 Node `22.24.0`（`web/package.json` 的 `engines.node: ^22.24.0`，CI workflow 与 `web/Dockerfile` 同源；一致性规则见 `../agents/testing.md` 的「Node 版本三处必须一致」）。仓库根有 `.nvmrc`。本机默认 `node` 若高于基线（例如 24.x），`npm` 只会打印 `EBADENGINE` 警告、与 CI 行为分叉；跑 `npm --prefix web …` / `./scripts/verify.sh` 前先切到 22.24.0：有 nvm 时 `nvm use`，没有时下载官方 `node-v22.24.0-<os>-<arch>` 二进制并把其 `bin` 放到 `PATH` 前面（`export PATH=/path/to/node-v22.24.0-…/bin:$PATH`）。

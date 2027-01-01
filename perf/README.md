@@ -153,3 +153,9 @@ TARGET=10000 FINISHED=4000 node perf/seed.mjs
 （Phase A/B 已成功，Phase C 附件全失败并中止）。需要容器内造数时，必须同时把 `lingshu-oa-server` 的
 `S3_PUBLIC_ENDPOINT` 指到同一个容器可达地址，不要只改 `MINIO_PUT_BASE`。
 宿主机 TUN 代理只污染 `host.docker.internal` 的解析，`localhost` 直连不受影响。
+
+## 旧 MySQL 8.4 基线归档（#639 review）
+
+PostgreSQL 切换前的 MySQL 版 `perf/ops` 脚本逐字归档在 [`ops/archive-mysql/`](ops/archive-mysql/README.md)
+（可复跑流程、旧 compose `486d0d51` + `mysql:8.4` + 旧 jar、与活跃 PG 脚本/自测的隔离说明见该 README）。
+活跃 `perf/ops/*.sh` 与 `perf/project.json` 只面向 PostgreSQL，不引用归档目录。

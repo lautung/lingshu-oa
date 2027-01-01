@@ -7,10 +7,18 @@ import { KB_IMAGE_PATH } from '@/richtext/rich-images'
 
 const props = defineProps<{ history: ReturnType<typeof createKbVersionHistory> }>()
 const state = reactive(props.history)
+const previewing = computed(
+  () => state.draft && state.selected?.versionNo === state.draft.source.versionNo,
+)
 const diff = computed(() => state.compare.diff)
 const groups = { removed: '已删除', added: '新增', unchanged: '未变' } as const
 const labels = { delete: '已删除', insert: '新增', equal: '未变' }
 const split = computed(() => state.compareMode === 'side-by-side')
+function compareRestore() {
+  if (!state.draft) return
+  state.setCompareRange(state.draft.source.versionNo, state.currentVersionNo)
+  void state.loadCompare()
+}
 onBeforeUnmount(state.close)
 </script>
 
@@ -22,7 +30,28 @@ onBeforeUnmount(state.close)
     destroy-on-close
     @close="state.close"
   >
-    <section v-loading="state.loadingVersions || state.loadingSelected" class="versions">
+    <section
+      v-loading="state.loadingVersions || state.loadingSelected || state.restoring"
+      class="versions"
+    >
+      <p v-if="state.restoreError" role="alert">{{ state.restoreError }}</p>
+      <section v-if="state.draft" aria-label="恢复草稿">
+        <p v-if="previewing" role="status">
+          恢复草稿预览 · 来源 V{{ state.draft.source.versionNo }}。确认发布前，读者仍看到 V{{
+            state.currentVersionNo
+          }}。
+        </p>
+        <el-button v-else @click="state.previewRestore">预览恢复草稿</el-button>
+        <el-button
+          v-if="state.draft.source.versionNo !== state.currentVersionNo"
+          @click="compareRestore"
+          >与当前版本对比</el-button
+        >
+        <el-button @click="state.cancelRestore">取消恢复</el-button>
+        <el-button v-if="previewing" type="primary" @click="state.publishRestore"
+          >确认发布</el-button
+        >
+      </section>
       <p v-if="state.downloadError" role="alert">{{ state.downloadError }}</p>
       <p v-if="state.versionsError" role="alert">
         {{ state.versionsError }} <el-button @click="state.reload()">重试</el-button>
@@ -50,8 +79,11 @@ onBeforeUnmount(state.close)
         </article>
       </template>
       <article v-else-if="state.view === 'view' && state.selected">
-        <p v-if="state.isHistorical" role="status">
+        <p v-if="state.isHistorical && !previewing" role="status">
           这是历史版本，当前为 V{{ state.currentVersionNo }}
+          <el-button v-if="state.revision != null && !state.draft" @click="state.restoreVersion"
+            >恢复为草稿</el-button
+          >
         </p>
         <h2>V{{ state.selected.versionNo }} · {{ state.selected.title }}</h2>
         <SafeRichText

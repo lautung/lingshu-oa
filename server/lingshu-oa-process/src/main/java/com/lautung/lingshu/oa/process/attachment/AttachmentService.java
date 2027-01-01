@@ -143,6 +143,8 @@ public class AttachmentService {
             // 24 小时清理（ADR 0072）。
             String temporaryKey = attachment.getObjectKey();
             String permanentKey = permanentKey(attachment.getStorageId());
+            // 与 bindDraft 同口径：事务回滚时删除已复制出的永久对象，临时对象保留供重试。
+            deleteBoundCopyOnRollback(permanentKey);
             objectStore.copy(temporaryKey, permanentKey);
             attachment.setObjectKey(permanentKey);
             attachment.setTemporaryObjectKey(temporaryKey);

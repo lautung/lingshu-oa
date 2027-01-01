@@ -14,7 +14,7 @@ RUNS ?= 3
 BENCH_LABEL ?= local
 BENCH_OUT ?= docs/testing/evidence/bench
 
-.PHONY: help bootstrap install dev dev-server dev-client check verify verify-fresh test db-verify db-integration coverage smoke build clean clean-cache rebuild regression release-build benchmark benchmark-cold up down logs prod-config prod-up prod-down
+.PHONY: help bootstrap install dev dev-server dev-client check verify verify-fresh test db-verify db-integration kb-integration kb-reindex coverage smoke build clean clean-cache rebuild regression release-build benchmark benchmark-cold up down logs prod-config prod-up prod-down
 
 help: ## 显示可用任务
 	@awk 'BEGIN {FS = ":.*##"; printf "\n用法：make <目标>\n\n可用目标：\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -108,6 +108,12 @@ db-verify: ## 运行真实 PostgreSQL 迁移基线验证（Testcontainers，结�
 
 db-integration: ## 运行真实 PostgreSQL HTTP 合同与并发写入验证（Testcontainers，结果不缓存）
 	$(NX) run server:db-integration $(NX_FLAGS)
+
+kb-integration: ## 运行知识库全文检索与权限隔离真实 PG 集成测试（kb:integration，结果不缓存）
+	$(NX) run server:kb-integration $(NX_FLAGS)
+
+kb-reindex: ## 手动重建知识库全文检索索引并轮询进度（真实任务不缓存）
+	$(NX) run server:kb-reindex $(NX_FLAGS)
 
 coverage: ## 跑两端覆盖率并打印汇总（报告型，不卡阈值）
 	./scripts/coverage.sh

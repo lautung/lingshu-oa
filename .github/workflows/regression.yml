@@ -44,7 +44,7 @@ jobs:
       # #613 T16：两个镜像由 Buildx Bake 并行构建（server/web 各自 GHA 缓存 scope，
       # 定义在 docker-bake.hcl），串行构建的 31s 等待被并行摊销；源码构建路径不变。
       - name: Build server and web images in parallel
-        uses: docker/bake-action@5be5f02ff8819ecd3092ea6b2e6261c31774f2b4 # v6
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         with:
           files: docker-bake.hcl
           load: true

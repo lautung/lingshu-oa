@@ -197,9 +197,35 @@ class AttachmentServiceTest {
         verify(objectStore).copy("pending/storage-1", "attachments/storage-1");
         List<TransactionSynchronization> synchronizations =
                 TransactionSynchronizationManager.getSynchronizations();
-        assertEquals(1, synchronizations.size());
-        synchronizations.get(0).afterCommit();
+        assertEquals(2, synchronizations.size(), "提交后删临时对象 + 回滚补偿删永久对象各一个同步回调");
+        for (TransactionSynchronization synchronization : synchronizations) {
+            synchronization.afterCommit();
+            synchronization.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+        }
         verify(objectStore).delete("pending/storage-1");
+        verify(objectStore, never()).delete("attachments/storage-1");
+    }
+
+    @Test
+    void completeUploadCompensatesThePermanentCopyOnRollback() {
+        Attachment attachment = uploading(1L, 1L);
+        attachment.setProcessId(9L);
+        when(attachmentRepository.getById(1L)).thenReturn(attachment);
+        when(processRepository.getById(9L)).thenReturn(process(9L));
+        when(membershipResolver.resolve(any(), any()))
+                .thenReturn(new ApprovalMembership(true, Set.of(), Set.of(), Set.of(), false, false, false, false));
+        when(objectStore.head("pending/storage-1"))
+                .thenReturn(new AttachmentObjectStore.StoredObject(10L, "text/plain"));
+        TransactionSynchronizationManager.initSynchronization();
+
+        service.completeUpload(user, 1L);
+        for (TransactionSynchronization synchronization
+                : TransactionSynchronizationManager.getSynchronizations()) {
+            synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
+        }
+
+        verify(objectStore).delete("attachments/storage-1");
+        verify(objectStore, never()).delete("pending/storage-1");
     }
 
     @Test
@@ -217,7 +243,10 @@ class AttachmentServiceTest {
         TransactionSynchronizationManager.initSynchronization();
 
         service.completeUpload(user, 1L);
-        TransactionSynchronizationManager.getSynchronizations().get(0).afterCommit();
+        for (TransactionSynchronization synchronization
+                : TransactionSynchronizationManager.getSynchronizations()) {
+            synchronization.afterCommit();
+        }
     }
 
     @Test

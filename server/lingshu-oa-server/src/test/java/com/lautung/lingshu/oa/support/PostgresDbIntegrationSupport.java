@@ -47,6 +47,10 @@ public final class PostgresDbIntegrationSupport {
         registry.add("spring.datasource.username", () -> PostgresTestDatabase.USER);
         registry.add("spring.datasource.password", () -> PostgresTestDatabase.PASSWORD);
         registry.add("spring.datasource.hikari.connection-init-sql", () -> SESSION_TIME_ZONE_SQL);
+        // 共享容器 max_connections=100，而每类独立 Spring 上下文各自持一个连接池；
+        // 多个 Postgres*DbIntegration 类缓存在同一 JVM 时，application-pg.yml 的默认 25
+        // 会在第 4 个上下文耗尽连接。测试池压到 8：并发用例最多 6 路仍有富余。
+        registry.add("spring.datasource.hikari.maximum-pool-size", () -> "8");
         registry.add("spring.flyway.locations",
                 () -> flywayLocations.length == 0 ? PG_MIGRATION_LOCATION : String.join(",", flywayLocations));
     }

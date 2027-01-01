@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.observability;
 import com.lautung.lingshu.oa.framework.observability.SensitiveDataMasker;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,6 +12,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SensitiveDataMaskerTest {
@@ -72,5 +74,26 @@ class SensitiveDataMaskerTest {
     void masksSensitiveKeyValuesInsideExceptionPrefixesAndNestedText() {
         assertEquals("IllegalStateException: 认证失败(token=***), 详情(password=***)",
                 SensitiveDataMasker.maskText("IllegalStateException: 认证失败(token=tok-123), 详情(password=secret)"));
+    }
+
+    @Test
+    void masksLargeTextWithoutSeparatorsInLinearTime() {
+        String large = "needle" + "x".repeat(65_474);
+
+        String masked = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> SensitiveDataMasker.maskText(large));
+
+        assertEquals(large, masked);
+    }
+
+    @Test
+    void masksSensitiveKeyValuesEmbeddedInLargeText() {
+        String filler = "x".repeat(65_536);
+        String text = "payload=" + filler + "\npassword=top-secret, token=\"tok-123\"";
+
+        String masked = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> SensitiveDataMasker.maskText(text));
+
+        assertEquals("payload=" + filler + "\npassword=***, token=\"***\"", masked);
     }
 }

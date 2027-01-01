@@ -43,10 +43,6 @@ public final class SensitiveDataMasker {
             "mobile",
             "emergencycontactphone");
 
-    /** 匹配常见 Java toString / Map / JSON 里的 key=value 或 "key":"value" 片段。 */
-    private static final Pattern KEY_VALUE_FIELD = Pattern.compile(
-            "(?i)(\"?)([a-z][a-z0-9_-]*)(\\1)(\\s*[=:]\\s*)(?:\"([^\"]*)\"|([^,)\\]}\\r\\n]*))");
-
     /** 匹配 18 位中国居民身份证号（含末位 X/x），保留前 6 位与后 4 位。 */
     private static final Pattern CN_ID_CARD = Pattern.compile(
             "(?<![0-9A-Za-z])([1-9]\\d{5})(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])(\\d{3}[\\dXx])(?![0-9A-Za-z])");
@@ -199,47 +195,208 @@ public final class SensitiveDataMasker {
     }
 
     private static String maskKeyValueFields(String text) {
-        Matcher matcher = KEY_VALUE_FIELD.matcher(text);
-        if (!matcher.find()) {
-            return text;
-        }
-        StringBuilder sb = new StringBuilder(text.length());
-        int lastAppendPos = 0;
-        boolean changed = false;
-        do {
-            String quote = matcher.group(1);
-            String key = matcher.group(2);
-            String separator = matcher.group(4);
-            String quotedValue = matcher.group(5);
-            String rawValue = quotedValue != null ? quotedValue : matcher.group(6);
-
+        int length = text.length();
+        int searchFrom = 0;
+        int copyFrom = 0;
+        StringBuilder sb = null;
+        while (searchFrom < length) {
+            KeyValueMatch match = findKeyValueMatch(text, searchFrom);
+            if (match == null) {
+                break;
+            }
+            String rawValue = match.rawValue();
             String replacementValue = null;
-            if (rawValue != null && !rawValue.isBlank() && !"null".equals(rawValue.trim())) {
-                if (isSensitiveField(key)) {
+            if (!rawValue.isBlank() && !"null".equals(rawValue.trim())) {
+                if (isSensitiveField(match.key())) {
                     replacementValue = MASKED;
-                } else if (isPhoneField(key)) {
+                } else if (isPhoneField(match.key())) {
                     replacementValue = maskPhoneValue(rawValue);
                 }
             }
 
             if (replacementValue == null) {
                 // 非敏感键只前进到分隔符之后，防止异常前缀（如 "IllegalStateException: ..."）把后续键值一并吞掉。
-                int afterSeparator = matcher.end(4);
-                sb.append(text, lastAppendPos, afterSeparator);
-                lastAppendPos = afterSeparator;
-            } else {
-                changed = true;
-                sb.append(text, lastAppendPos, matcher.start());
-                String formattedValue = quotedValue != null ? '"' + replacementValue + '"' : replacementValue;
-                sb.append(quote).append(key).append(quote).append(separator).append(formattedValue);
-                lastAppendPos = matcher.end();
+                searchFrom = match.separatorEnd();
+                continue;
             }
-        } while (matcher.find(lastAppendPos));
-        if (!changed) {
+            if (sb == null) {
+                sb = new StringBuilder(length);
+            }
+            sb.append(text, copyFrom, match.start());
+            if (match.quotedKey()) {
+                sb.append('"').append(match.key()).append('"');
+            } else {
+                sb.append(match.key());
+            }
+            sb.append(match.separator());
+            if (match.quotedValue()) {
+                sb.append('"').append(replacementValue).append('"');
+            } else {
+                sb.append(replacementValue);
+            }
+            copyFrom = match.end();
+            searchFrom = match.end();
+        }
+        if (sb == null) {
             return text;
         }
-        sb.append(text, lastAppendPos, text.length());
+        sb.append(text, copyFrom, length);
         return sb.toString();
+    }
+
+    /**
+     * 线性扫描下一个 {@code key=value} / {@code "key":"value"} 候选。
+     *
+     * <p>不使用回溯正则：旧正则的 key 段在大段无分隔符文本上会从每个起点贪婪匹配到末尾再逐字符回溯，
+     * 形成 O(n²)。这里只检查每个连续 key 字符段的首字母，分隔符与值按位置直接前进。
+     */
+    private static KeyValueMatch findKeyValueMatch(String text, int from) {
+        int length = text.length();
+        int index = from;
+        while (index < length) {
+            char c = text.charAt(index);
+            if (c == '"') {
+                KeyValueMatch quoted = quotedKeyMatch(text, index);
+                if (quoted != null) {
+                    return quoted;
+                }
+                index++;
+                continue;
+            }
+            if (isKeyChar(c)) {
+                int runEnd = index + 1;
+                while (runEnd < length && isKeyChar(text.charAt(runEnd))) {
+                    runEnd++;
+                }
+                int firstLetter = index;
+                while (firstLetter < runEnd && !isAsciiLetter(text.charAt(firstLetter))) {
+                    firstLetter++;
+                }
+                if (firstLetter < runEnd) {
+                    KeyValueMatch unquoted = unquotedKeyMatch(text, firstLetter, runEnd);
+                    if (unquoted != null) {
+                        return unquoted;
+                    }
+                }
+                index = runEnd;
+                continue;
+            }
+            index++;
+        }
+        return null;
+    }
+
+    private static KeyValueMatch quotedKeyMatch(String text, int quoteIndex) {
+        int keyStart = quoteIndex + 1;
+        if (keyStart >= text.length() || !isAsciiLetter(text.charAt(keyStart))) {
+            return null;
+        }
+        int keyEnd = keyStart + 1;
+        while (keyEnd < text.length() && isKeyChar(text.charAt(keyEnd))) {
+            keyEnd++;
+        }
+        if (keyEnd >= text.length() || text.charAt(keyEnd) != '"') {
+            return null;
+        }
+        int separatorStart = keyEnd + 1;
+        int separatorEnd = separatorEnd(text, separatorStart);
+        if (separatorEnd < 0) {
+            return null;
+        }
+        return buildKeyValueMatch(text, quoteIndex, separatorStart, separatorEnd,
+                text.substring(keyStart, keyEnd), true);
+    }
+
+    private static KeyValueMatch unquotedKeyMatch(String text, int keyStart, int keyEnd) {
+        int separatorEnd = separatorEnd(text, keyEnd);
+        if (separatorEnd < 0) {
+            return null;
+        }
+        return buildKeyValueMatch(text, keyStart, keyEnd, separatorEnd,
+                text.substring(keyStart, keyEnd), false);
+    }
+
+    /** 匹配 {@code \s*[=:]\s*}，返回分隔符段结束位置；不匹配返回 -1。 */
+    private static int separatorEnd(String text, int from) {
+        int index = skipRegexWhitespace(text, from);
+        if (index >= text.length()) {
+            return -1;
+        }
+        char separator = text.charAt(index);
+        if (separator != '=' && separator != ':') {
+            return -1;
+        }
+        return skipRegexWhitespace(text, index + 1);
+    }
+
+    private static int skipRegexWhitespace(String text, int from) {
+        int length = text.length();
+        int index = from;
+        while (index < length && isRegexWhitespace(text.charAt(index))) {
+            index++;
+        }
+        return index;
+    }
+
+    private static KeyValueMatch buildKeyValueMatch(String text, int start, int separatorStart, int separatorEnd,
+            String key, boolean quotedKey) {
+        int length = text.length();
+        int valueStart = separatorEnd;
+        boolean quotedValue = false;
+        String rawValue;
+        int end;
+        if (valueStart < length && text.charAt(valueStart) == '"') {
+            int closingQuote = text.indexOf('"', valueStart + 1);
+            if (closingQuote >= 0) {
+                quotedValue = true;
+                rawValue = text.substring(valueStart + 1, closingQuote);
+                end = closingQuote + 1;
+            } else {
+                end = unquotedValueEnd(text, valueStart);
+                rawValue = text.substring(valueStart, end);
+            }
+        } else {
+            end = unquotedValueEnd(text, valueStart);
+            rawValue = text.substring(valueStart, end);
+        }
+        return new KeyValueMatch(start, end, separatorEnd, key, quotedKey,
+                text.substring(separatorStart, separatorEnd), quotedValue, rawValue);
+    }
+
+    private static int unquotedValueEnd(String text, int from) {
+        int length = text.length();
+        int index = from;
+        while (index < length && !isUnquotedValueStop(text.charAt(index))) {
+            index++;
+        }
+        return index;
+    }
+
+    private static boolean isKeyChar(char c) {
+        return isAsciiLetter(c) || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
+    private static boolean isUnquotedValueStop(char c) {
+        return c == ',' || c == ')' || c == ']' || c == '}' || c == '\r' || c == '\n';
+    }
+
+    private record KeyValueMatch(
+            int start,
+            int end,
+            int separatorEnd,
+            String key,
+            boolean quotedKey,
+            String separator,
+            boolean quotedValue,
+            String rawValue) {
     }
 
     private static String maskIdCards(String text) {

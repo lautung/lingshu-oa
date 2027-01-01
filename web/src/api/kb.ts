@@ -9,6 +9,9 @@ import {
   type KbDocSavePayload,
   type KbDocTreeNode,
   type KbDocUpdatePayload,
+  type KbDocVersionComparePayload,
+  type KbDocVersionDiff,
+  type KbDocVersionRecord,
   type KbFolderSavePayload,
   type KbFolderUpdatePayload,
   type KbImageUploadResult,
@@ -204,6 +207,26 @@ export function removeDoc(docId: number): Promise<void> {
     url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}`,
     method: 'delete',
   }).then(() => undefined)
+}
+
+/** 文档版本列表（#648，ADR 0110，D7）：最新在前，不含正文。 */
+export function listDocVersions(docId: number): Promise<KbDocVersionRecord[]> {
+  return request<KbDocVersionRecord[]>({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/versions`,
+    method: 'get',
+  }).then((res) => res.data ?? [])
+}
+
+/** 「本地未保存草稿 vs 当前内容」差异（#648，ADR 0110，D7）：保存冲突后调用，不写任何数据。 */
+export function diffDocAgainstCurrent(
+  docId: number,
+  data: KbDocVersionComparePayload,
+): Promise<KbDocVersionDiff> {
+  return request<KbDocVersionDiff>({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/versions/diff-against-current`,
+    method: 'post',
+    data,
+  }).then((res) => res.data)
 }
 
 export function uploadKbImage(

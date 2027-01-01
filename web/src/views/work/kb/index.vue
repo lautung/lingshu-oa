@@ -152,6 +152,54 @@
             </div>
           </div>
           <el-divider />
+          <!-- 编辑基线冲突（#648，ADR 0110）：保留编辑态与本地修改，差异用纯文本插值渲染 -->
+          <el-alert
+            v-if="docConflict"
+            type="error"
+            title="文档已被他人修改，本地修改尚未保存"
+            description="保存所基于的版本已过期。请先对比差异，再选择载入最新版本或放弃本地修改；在此之前不会覆盖他人内容。"
+            show-icon
+            :closable="false"
+            class="kb-conflict-alert"
+          />
+          <div v-if="docConflict" class="kb-conflict-actions">
+            <el-button size="small" :loading="docConflict.loadingDiff" @click="loadConflictDiff">
+              查看差异
+            </el-button>
+            <el-button size="small" type="primary" plain @click="loadLatestDocVersion">
+              载入最新版本
+            </el-button>
+            <el-button size="small" @click="discardLocalChanges">放弃本地修改</el-button>
+            <span v-if="docConflict.diff?.currentVersionNo != null" class="kb-conflict-meta">
+              对比基准：当前版本 V{{ docConflict.diff.currentVersionNo }}
+            </span>
+          </div>
+          <p v-if="docConflict?.diffError" role="alert" class="kb-conflict-error">
+            {{ docConflict.diffError }}
+          </p>
+          <div
+            v-if="docConflict?.diff"
+            class="kb-conflict-diff"
+            aria-label="本地修改与当前内容的差异"
+          >
+            <p class="kb-conflict-title">
+              <template v-if="docConflict.diff.titleChanged">
+                标题：<del>{{ docConflict.diff.fromTitle }}</del> →
+                <ins>{{ docConflict.diff.toTitle }}</ins>
+              </template>
+              <template v-else>标题无变化</template>
+            </p>
+            <p
+              v-for="(op, index) in docConflict.diff.ops"
+              :key="index"
+              class="kb-diff-op"
+              :class="`kb-diff-op--${op.type}`"
+            >
+              <del v-if="op.type === 'delete'">{{ op.blocks.join(' ') }}</del>
+              <ins v-else-if="op.type === 'insert'">{{ op.blocks.join(' ') }}</ins>
+              <template v-else>{{ op.blocks.join(' ') }}</template>
+            </p>
+          </div>
           <div class="kb-editor-wrap">
             <QuillEditor
               ref="quillRef"
@@ -196,6 +244,15 @@
                   size="small"
                 >
                   {{ (docDetail?.status ?? selectedNode.status) === 1 ? '已发布' : '草稿' }}
+                </el-tag>
+                <!-- 当前版本号（#648，ADR 0110）：草稿恒 0 不显示 -->
+                <el-tag
+                  v-if="(docDetail?.currentVersion ?? 0) > 0"
+                  type="info"
+                  size="small"
+                  class="kb-version-tag"
+                >
+                  V{{ docDetail?.currentVersion }}
                 </el-tag>
               </h3>
               <p class="kb-detail-meta">
@@ -263,6 +320,14 @@
                 @click="withdrawSelectedDoc"
               >
                 撤回为草稿
+              </el-button>
+              <!-- 版本历史入口（#648，ADR 0110）：服务端读面要求可读且有效角色 ≥ EDIT，与 canEdit 同口径 -->
+              <el-button
+                v-if="selectedNode.nodeType === 'DOC' && docDetail?.canEdit"
+                size="small"
+                @click="openVersionHistory"
+              >
+                版本历史
               </el-button>
               <el-button
                 v-if="selectedNode.canEdit"
@@ -440,6 +505,24 @@
         </el-table-column>
       </el-table>
     </el-drawer>
+
+    <!-- 版本历史抽屉（#648，ADR 0110）：本票只做列表的最小渲染；对比视图与恢复是 T09/T10 -->
+    <el-drawer v-model="versionsDrawerOpen" title="版本历史" size="520px" destroy-on-close>
+      <p v-if="versionsError" role="alert" class="kb-versions-error">
+        {{ versionsError }}
+        <el-button link type="primary" @click="openVersionHistory">重试</el-button>
+      </p>
+      <el-table v-loading="loadingVersions" :data="versions" empty-text="暂无版本" stripe>
+        <el-table-column label="版本" width="80" align="center">
+          <template #default="{ row }">V{{ row.versionNo }}</template>
+        </el-table-column>
+        <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
+        <el-table-column label="编辑人" width="100" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.editorName || row.editorId }}</template>
+        </el-table-column>
+        <el-table-column prop="publishTime" label="时间" width="160" />
+      </el-table>
+    </el-drawer>
   </div>
 </template>
 
@@ -451,11 +534,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createDoc,
   createFolder,
+  diffDocAgainstCurrent,
   fetchKbImageBlob,
   getDocAttachmentDownloadUrl,
   getDocDetail,
   getSpaceTree,
   listDocMembers,
+  listDocVersions,
   listSpaceMembers,
   listWorkDepts,
   listWorkSpaces,
@@ -526,6 +611,8 @@ const kb = createKbWork({
   uploadDocAttachment,
   getDocAttachmentDownloadUrl,
   removeDocAttachment,
+  listDocVersions,
+  diffDocAgainstCurrent,
   confirm: (message, title) =>
     ElMessageBox.confirm(message, title, { type: 'warning' })
       .then(() => true)
@@ -559,6 +646,11 @@ const {
   searchKeyword,
   searchActive,
   searchResults,
+  docConflict,
+  versions,
+  loadingVersions,
+  versionsError,
+  versionsDrawerOpen,
   currentSpace,
   canEditSpace,
   canManageMembers,
@@ -573,6 +665,10 @@ const {
   openCreateDoc,
   cancelEditDoc,
   submitDoc,
+  loadConflictDiff,
+  loadLatestDocVersion,
+  discardLocalChanges,
+  openVersionHistory,
   publishDoc: publishSelectedDoc,
   withdrawDoc: withdrawSelectedDoc,
   deleteDoc: deleteSelectedDoc,
@@ -1042,6 +1138,85 @@ onMounted(async () => {
   display: flex;
   gap: 8px;
   margin-bottom: 16px;
+}
+
+.kb-version-tag {
+  margin-left: 6px;
+}
+
+/* 编辑基线冲突（#648）：差异用语义标签着色——新增绿、删除红（ADR 0110） */
+.kb-conflict-alert {
+  margin-bottom: 12px;
+}
+
+.kb-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.kb-conflict-meta {
+  font-size: 12px;
+  color: var(--ls-text-muted);
+}
+
+.kb-conflict-error {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ls-danger);
+}
+
+.kb-conflict-diff {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md);
+  background: var(--ls-surface-subtle);
+  max-height: 320px;
+  overflow: auto;
+}
+
+.kb-conflict-title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.kb-diff-op {
+  margin: 4px 0;
+  padding: 2px 6px;
+  border-radius: var(--ls-radius-sm);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.kb-diff-op--equal {
+  color: var(--ls-text-primary);
+}
+
+.kb-diff-op--insert {
+  background: var(--ls-success-tint);
+  color: var(--ls-success);
+}
+
+.kb-diff-op--delete {
+  background: var(--ls-danger-tint);
+  color: var(--ls-danger);
+}
+
+.kb-diff-op--insert ins,
+.kb-diff-op--delete del {
+  text-decoration: none;
+}
+
+.kb-versions-error {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ls-danger);
 }
 
 @media (max-width: 900px) {

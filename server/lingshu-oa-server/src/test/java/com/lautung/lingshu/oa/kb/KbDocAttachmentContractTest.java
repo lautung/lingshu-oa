@@ -96,9 +96,12 @@ class KbDocAttachmentContractTest {
 
     @AfterEach
     void resetFixtures() {
+        jdbcTemplate.execute("DELETE FROM kb_chunk");
+        jdbcTemplate.execute("DELETE FROM kb_index_outbox");
         jdbcTemplate.update("DELETE FROM oa_attachment");
         jdbcTemplate.execute("DELETE FROM kb_image");
         jdbcTemplate.execute("DELETE FROM kb_doc_member");
+        jdbcTemplate.execute("DELETE FROM kb_doc_version");
         jdbcTemplate.execute("DELETE FROM kb_doc");
         jdbcTemplate.execute("DELETE FROM kb_space_member");
         jdbcTemplate.execute("DELETE FROM kb_space");
@@ -175,13 +178,14 @@ class KbDocAttachmentContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         jdbcTemplate.update("UPDATE kb_space SET status = 1 WHERE id = ?", spaceId);
 
-        // 移除第 1 个附件：无其他引用，S3 对象物理删除
+        // 移除第 1 个附件：kb.doc 行置 DELETED；但发布时已复制为 V1 版本自有行（#648，ADR 0110），
+        // 同一 object_key 仍被版本行引用，对象保留（跨版本复用文件，历史附件可追溯）。
         mockMvc.perform(delete("/admin/attachments/businesses/kb.doc/" + docId + "/" + firstAttId)
                         .header("token", edAToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(Attachment.DELETED, attachmentMapper.selectById(firstAttId).getStatus());
-        assertFalse(objectStore.contains(firstKey));
+        assertTrue(objectStore.contains(firstKey), "被历史版本引用的对象不得因当前文档移除而物理删除");
 
         // 3. 补满 20 个附件，第 21 个被 201 拦截
         long[] ids = new long[20];
@@ -202,14 +206,17 @@ class KbDocAttachmentContractTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.attachments.length()").value(20));
 
-        // 4. 删除文档后，所有 kb.doc 附件软删且 S3 对象在 afterCommit 物理删除
+        // 4. 删除文档后，所有 kb.doc 附件软删且 S3 对象在 afterCommit 物理删除；
+        //    版本自有行同时置 DELETED，firstKey 的最后一个引用消失，对象此刻才被清理。
         String lastKey = attachmentMapper.selectById(ids[19]).getObjectKey();
         assertTrue(objectStore.contains(lastKey));
+        assertTrue(objectStore.contains(firstKey));
         mockMvc.perform(delete("/admin/kb/work/docs/" + docId).header("token", edAToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(Attachment.DELETED, attachmentMapper.selectById(ids[19]).getStatus());
         assertFalse(objectStore.contains(lastKey));
+        assertFalse(objectStore.contains(firstKey), "删文档后 kb.doc.version 行也置 DELETED，引用归零即删对象");
     }
 
     private long uploadAndComplete(String token, long docId, String fileName, int sizeBytes) throws Exception {

@@ -8,6 +8,9 @@ public final class KbBusinessTypes {
     /** 知识文档文末独立附件，业务主键为 {@code kb_doc.id}。 */
     public static final String KB_DOC = "kb.doc";
 
+    /** 知识文档版本快照自有的附件行（#648，ADR 0110），业务主键为 {@code kb_doc_version.id}。 */
+    public static final String KB_DOC_VERSION = "kb.doc.version";
+
     private KbBusinessTypes() {
     }
 }

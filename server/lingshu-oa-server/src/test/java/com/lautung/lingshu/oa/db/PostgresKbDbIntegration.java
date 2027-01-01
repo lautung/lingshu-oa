@@ -558,6 +558,7 @@ class PostgresKbDbIntegration {
     private void resetFixtures() {
         jdbcTemplate.update("DELETE FROM kb_image");
         jdbcTemplate.update("DELETE FROM kb_doc_member");
+        jdbcTemplate.update("DELETE FROM kb_doc_version");
         jdbcTemplate.update("DELETE FROM kb_doc");
         jdbcTemplate.update("DELETE FROM kb_space_member");
         jdbcTemplate.update("DELETE FROM kb_space");

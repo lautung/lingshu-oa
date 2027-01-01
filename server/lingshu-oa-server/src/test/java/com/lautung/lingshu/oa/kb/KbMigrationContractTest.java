@@ -39,13 +39,15 @@ class KbMigrationContractTest {
     private static final List<String> SOFT_DELETE_TABLES = List.of("kb_space", "kb_doc");
 
     private static final List<String> HARD_DELETE_TABLES = List.of(
-            "kb_space_member", "kb_doc_member", "kb_image");
+            "kb_space_member", "kb_doc_member", "kb_image", "kb_chunk", "kb_index_outbox");
 
     private static final List<String> ALL_TABLES = List.of(
-            "kb_space", "kb_space_member", "kb_doc", "kb_doc_member", "kb_image");
+            "kb_space", "kb_space_member", "kb_doc", "kb_doc_member", "kb_image", "kb_doc_version",
+            "kb_chunk", "kb_index_outbox");
 
     private static final List<String> UNIQUE_INDEXES = List.of(
-            "uk_kb_space_member", "uk_kb_doc_member");
+            "uk_kb_space_member", "uk_kb_doc_member", "uk_kb_doc_version_doc",
+            "uk_kb_chunk_doc_version_chunk");
 
     private static final List<String> ORDINARY_INDEXES = List.of(
             "idx_kb_space_status_sort",
@@ -56,10 +58,12 @@ class KbMigrationContractTest {
             "idx_kb_doc_creator",
             "idx_kb_doc_member_target",
             "idx_kb_image_orphan",
-            "idx_kb_image_uploader");
+            "idx_kb_image_uploader",
+            "idx_kb_chunk_doc",
+            "idx_kb_index_outbox_due");
 
     private static final List<String> KB_BUTTONS = List.of(
-            "kb:space:add", "kb:space:edit", "kb:space:archive", "kb:space:remove");
+            "kb:space:add", "kb:space:edit", "kb:space:archive", "kb:space:remove", "kb:reindex");
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -71,6 +75,9 @@ class KbMigrationContractTest {
     void v149BuildsFiveTablesIndexesAndKbMenusIdempotently() throws Exception {
         assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
                 + "WHERE version = '149' AND success = TRUE"));
+        // #640 T08（D5）：增量 schema 走无版本号的 repeatable 迁移，不往 h2migration 添加版本。
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE script = 'R__kb_640_schema.sql' AND success = TRUE"));
 
         for (String table : ALL_TABLES) {
             assertTrue(tableExists(table), "缺表: " + table);
@@ -82,6 +89,9 @@ class KbMigrationContractTest {
             assertEquals(0L, columnCount(table, "is_deleted"),
                     table + " 采用物理删除，不应有 is_deleted");
         }
+        // 版本快照不可变（ADR 0110）：不软删、不更新，删文档后行保留但随文档不可见。
+        assertEquals(0L, columnCount("kb_doc_version", "is_deleted"), "版本快照不设 is_deleted");
+        assertEquals(0L, columnCount("kb_doc_version", "update_time"), "版本快照不可更新，不设 update_time");
 
         // 关键语义列存在性
         assertEquals(1L, columnCount("kb_space", "visibility"));
@@ -92,10 +102,25 @@ class KbMigrationContractTest {
         assertEquals(1L, columnCount("kb_doc", "node_type"));
         assertEquals(1L, columnCount("kb_doc", "content"));
         assertEquals(1L, columnCount("kb_doc", "publish_time"));
+        assertEquals(1L, columnCount("kb_doc", "current_version"), "kb_doc 缺 current_version（#648）");
+        assertEquals(1L, columnCount("kb_doc", "revision"), "kb_doc 缺 revision（#648）");
+        for (String column : List.of("doc_id", "version_no", "title", "content", "image_ids",
+                "attachment_ids", "content_digest", "editor_id", "publish_time", "change_note", "create_time")) {
+            assertEquals(1L, columnCount("kb_doc_version", column), "kb_doc_version 缺列: " + column);
+        }
         assertEquals(1L, columnCount("kb_doc_member", "target_type"));
         assertEquals(1L, columnCount("kb_doc_member", "role"));
         assertEquals(1L, columnCount("kb_image", "object_key"));
         assertEquals(1L, columnCount("kb_image", "uploader_id"));
+        for (String column : List.of("doc_id", "version_no", "chunk_no", "title_text", "body_text",
+                "content", "token_count", "create_time")) {
+            assertEquals(1L, columnCount("kb_chunk", column), "kb_chunk 缺列: " + column);
+        }
+        for (String column : List.of("doc_id", "version_no", "chunk_no", "digest", "event_type",
+                "status", "attempts", "next_attempt_time", "locked_at", "last_error",
+                "create_time", "update_time")) {
+            assertEquals(1L, columnCount("kb_index_outbox", column), "kb_index_outbox 缺列: " + column);
+        }
 
         for (String index : UNIQUE_INDEXES) {
             assertTrue(indexExists(index), "缺唯一索引: " + index);
@@ -115,9 +140,10 @@ class KbMigrationContractTest {
             assertEquals(1, count("SELECT COUNT(*) FROM sys_menu b WHERE b.perms='" + button
                     + "' AND b.type=2 AND b.is_deleted=0"), "缺按钮点: " + button);
         }
-        assertEquals(4, count("SELECT COUNT(*) FROM sys_menu b JOIN sys_menu p ON p.id=b.parent_id "
+        assertEquals(5, count("SELECT COUNT(*) FROM sys_menu b JOIN sys_menu p ON p.id=b.parent_id "
                 + "WHERE b.type=2 AND p.path='/business/kb/spaces' "
-                + "AND b.perms IN ('kb:space:add','kb:space:edit','kb:space:archive','kb:space:remove')"));
+                + "AND b.perms IN ('kb:space:add','kb:space:edit','kb:space:archive','kb:space:remove',"
+                + "'kb:reindex')"));
 
         assertEquals(1, count("SELECT COUNT(*) FROM sys_role_menu rm JOIN sys_role r ON r.id=rm.role_id "
                 + "JOIN sys_menu m ON m.id=rm.menu_id WHERE r.role_code='super_admin' AND rm.is_deleted=0 "
@@ -125,10 +151,10 @@ class KbMigrationContractTest {
         assertEquals(1, count("SELECT COUNT(*) FROM sys_role_menu rm JOIN sys_role r ON r.id=rm.role_id "
                 + "JOIN sys_menu m ON m.id=rm.menu_id WHERE r.role_code='super_admin' AND rm.is_deleted=0 "
                 + "AND m.type=1 AND m.path='/business/kb/spaces'"));
-        assertEquals(4, count("SELECT COUNT(*) FROM sys_role_menu rm JOIN sys_role r ON r.id=rm.role_id "
+        assertEquals(5, count("SELECT COUNT(*) FROM sys_role_menu rm JOIN sys_role r ON r.id=rm.role_id "
                 + "JOIN sys_menu m ON m.id=rm.menu_id WHERE r.role_code='super_admin' AND rm.is_deleted=0 "
                 + "AND m.type=2 AND m.perms IN ('kb:space:add','kb:space:edit',"
-                + "'kb:space:archive','kb:space:remove')"));
+                + "'kb:space:archive','kb:space:remove','kb:reindex')"));
 
         replayMigrationIsIdempotent();
     }

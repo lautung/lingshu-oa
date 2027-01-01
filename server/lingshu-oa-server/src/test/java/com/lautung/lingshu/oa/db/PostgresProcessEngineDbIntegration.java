@@ -118,7 +118,7 @@ class PostgresProcessEngineDbIntegration {
         Flyway flyway = PostgresTestDatabase.flyway(
                 database, PostgresDbIntegrationSupport.MIGRATION_LOCATION);
         flyway.migrate();
-        assertEquals(3, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
+        assertEquals(6, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
         assertTrue(engineTables(database, "act_").isEmpty(), "引擎建表前不应有 ACT_* 表");
 
         String instanceId;
@@ -130,7 +130,7 @@ class PostgresProcessEngineDbIntegration {
             assertFalse(engineTables(database, "act_").isEmpty(), "引擎首启应在既有业务表旁自动建 ACT_* 表");
             assertNotNull(queryString(database,
                     "SELECT value_ FROM ACT_GE_PROPERTY WHERE name_ = 'schema.version'"));
-            assertTrue(queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history") == 3,
+            assertTrue(queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history") == 6,
                     "引擎建表不得写入 Flyway history");
 
             first.getRepositoryService().createDeployment()
@@ -183,10 +183,10 @@ class PostgresProcessEngineDbIntegration {
         }
 
         // 升级路径：重复初始化幂等、Flyway 校验/重跑不受引擎表影响、历史数据仍在。
-        assertEquals(3, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
+        assertEquals(6, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
         flyway.validate();
         flyway.migrate();
-        assertEquals(3, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"),
+        assertEquals(6, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"),
                 "Flyway 重跑与引擎表互不干扰");
 
         ProcessEngine third = standaloneEngine(database);
@@ -202,7 +202,7 @@ class PostgresProcessEngineDbIntegration {
         } finally {
             third.close();
         }
-        assertEquals(3, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
+        assertEquals(6, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
     }
 
     @Test

@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.kb.repository.KbUserDeptRepository;
 import com.lautung.lingshu.oa.kb.service.KbImageService;
 import com.lautung.lingshu.oa.kb.service.KbWorkService;
 import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
+import com.lautung.lingshu.oa.kb.version.service.KbDocVersionService;
 import com.lautung.lingshu.oa.model.kb.KbBusinessTypes;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbDocMember;
@@ -55,6 +56,8 @@ public class KbWorkServiceImpl implements KbWorkService {
     private static final int MAX_TREE_DEPTH = 8;
     private static final int STATUS_DRAFT = 0;
     private static final int STATUS_ACTIVE = 1;
+    /** 编辑基线冲突的命名拒绝（#648，ADR 0110）：客户端按此稳定文案识别冲突并保留本地修改。 */
+    static final String REVISION_CONFLICT_MESSAGE = "文档已被他人修改，请对比后再保存";
 
     private final KbSpaceRepository spaceRepository;
     private final KbSpaceMemberRepository spaceMemberRepository;
@@ -65,6 +68,7 @@ public class KbWorkServiceImpl implements KbWorkService {
     private final KbContentSanitizer contentSanitizer;
     private final KbImageService imageService;
     private final AttachmentService attachmentService;
+    private final KbDocVersionService versionService;
 
     /**
      * 结构写的事务边界（#398）：引导读必须在事务<em>外</em>完成，事务内第一条 DB 语句才是
@@ -82,6 +86,7 @@ public class KbWorkServiceImpl implements KbWorkService {
                              KbContentSanitizer contentSanitizer,
                              KbImageService imageService,
                              AttachmentService attachmentService,
+                             KbDocVersionService versionService,
                              PlatformTransactionManager transactionManager) {
         this.spaceRepository = spaceRepository;
         this.spaceMemberRepository = spaceMemberRepository;
@@ -92,6 +97,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         this.contentSanitizer = contentSanitizer;
         this.imageService = imageService;
         this.attachmentService = attachmentService;
+        this.versionService = versionService;
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
@@ -401,35 +407,23 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
 
         String pattern = "%" + escapeLike(keyword.trim()) + "%";
-        List<KbDoc> matches = docRepository.searchByTitle(spaceId, pattern);
+        // SQL 可读谓词唯一 owner（#651，ADR 0112）：与全文检索共用 readableDocPredicate，
+        // 不再在 Java 侧二次过滤文档可见性；树仍复用 KbPermissionService 同一权限 owner。
+        List<KbDoc> matches = docRepository.searchByTitle(spaceId, pattern, userId, deptId);
+        if (rawSpaceRole == null && matches.isEmpty()) {
+            // 单篇分享用户（rawSpaceRole == null 但有 kb_doc_member）检索无命中是正常的
+            // 「没搜到」，不是无权。
+            return List.of();
+        }
         List<Long> docIds = matches.stream()
                 .filter(n -> KbNodeType.DOC.name().equals(n.getNodeType()))
                 .map(KbDoc::getId)
                 .toList();
         Map<Long, KbRole> docMemberRoles = permissionService.resolveDocMemberRoles(userId, deptId, docIds);
 
-        List<KbDoc> visible = new ArrayList<>();
+        Map<Long, String> userNames = resolveNodeUserNames(matches);
+        List<KbDocTreeNodeVo> result = new ArrayList<>(matches.size());
         for (KbDoc node : matches) {
-            if (KbNodeType.FOLDER.name().equals(node.getNodeType())) {
-                if (rawSpaceRole != null) {
-                    visible.add(node);
-                }
-            } else if (permissionService.canReadDoc(userId, node, rawSpaceRole, docMemberRoles.get(node.getId()))) {
-                visible.add(node);
-            }
-        }
-        if (rawSpaceRole == null && visible.isEmpty()) {
-            // 单篇分享用户（rawSpaceRole == null 但有 kb_doc_member）检索无命中是正常的
-            // 「没搜到」，不是无权：无空间角色也无任何命中时才是真的进不来这个空间。
-            if (hasSharedDoc) {
-                return List.of();
-            }
-            throw forbidden();
-        }
-
-        Map<Long, String> userNames = resolveNodeUserNames(visible);
-        List<KbDocTreeNodeVo> result = new ArrayList<>(visible.size());
-        for (KbDoc node : visible) {
             result.add(toTreeNodeVo(node, space, userId, rawSpaceRole,
                     docMemberRoles.get(node.getId()), userNames));
         }
@@ -709,12 +703,17 @@ public class KbWorkServiceImpl implements KbWorkService {
         doc.setSortNo(request.getSortNo() == null ? 0 : request.getSortNo());
         doc.setCreatedBy(userId);
         doc.setUpdatedBy(userId);
+        // 首次写入即编辑基线 1（#648，ADR 0110）：后续每次写标题/正文 +1；current_version 由快照推进。
+        doc.setRevision(1);
+        doc.setCurrentVersion(0);
         if (targetStatus == STATUS_ACTIVE) {
             doc.setPublishTime(LocalDateTime.now());
         }
         docRepository.save(doc);
 
         imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
+        // 发布入口之一（D2）：直接发布时在同一事务内经唯一写入点写 V1 快照。
+        publishSnapshot(userId, docRepository.getById(doc.getId()));
         KbDoc saved = docRepository.getById(doc.getId());
         return toDocDetailVo(saved != null ? saved : doc, space, userId, rawSpaceRole, null);
     }
@@ -773,15 +772,27 @@ public class KbWorkServiceImpl implements KbWorkService {
         int sortNo = request.getSortNo() != null
                 ? request.getSortNo()
                 : (doc.getSortNo() == null ? 0 : doc.getSortNo());
-        // CAS 列级更新（#506）：并发删文档命中 0 行即拒绝，且不覆盖并发移动/状态流转。
+        // 编辑基线校验先于写（#648，ADR 0068）：带了 baseRevision 且与锁后重读的 revision 不同即命名拒绝，
+        // 此刻还没有任何列被写。空间行锁已把同空间全部文档写串行化，锁后读到的就是最新基线。
+        Integer baseRevision = request.getBaseRevision();
+        if (baseRevision != null && !baseRevision.equals(revisionOf(doc))) {
+            throw new BusinessException(201, REVISION_CONFLICT_MESSAGE);
+        }
+        // CAS 列级更新（#506）：并发删文档命中 0 行即拒绝，且不覆盖并发移动/状态流转；
+        // revision = revision + 1 推进编辑基线，baseRevision 作为 SQL 层兜底 CAS 条件（D3）。
         int changed = docRepository.updateDocEditable(
                 doc.getId(), space.getId(), request.getTitle().trim(), sanitized,
-                targetStatus, publishTime, sortNo, userId);
+                targetStatus, publishTime, sortNo, userId, baseRevision);
         if (changed == 0) {
+            if (baseRevision != null) {
+                throw new BusinessException(201, REVISION_CONFLICT_MESSAGE);
+            }
             throw new BusinessException(201, "文档不存在或已被删除");
         }
 
         imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
+        // 发布入口之二（D2）：草稿→发布与已发布原地编辑都在同一事务、图片重绑之后经唯一写入点判定。
+        publishSnapshot(userId, docRepository.getById(doc.getId()));
     }
 
     @Override
@@ -816,6 +827,25 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (docRepository.markDocPublished(doc.getId(), space.getId(), publishTime, userId) == 0) {
             throw new BusinessException(201, "文档不存在或已被删除");
         }
+        // 发布入口之三（D2）：对已发布文档重复发布时摘要相同，不增版。
+        publishSnapshot(userId, docRepository.getById(doc.getId()));
+    }
+
+    /**
+     * 唯一发布写入点（#648，ADR 0110 / D2）：三条发布路径都在 {@code kb_space} 行锁事务内、
+     * 文档写回与图片重绑之后调用；要不要写快照由 {@link KbDocVersionService#snapshotIfChanged} 一个人决定。
+     * 传入的是写回后重读的文档行，正文即刚落库的消毒后正文。
+     */
+    private void publishSnapshot(Long userId, KbDoc doc) {
+        if (doc == null) {
+            return;
+        }
+        versionService.snapshotIfChanged(userId, doc, doc.getContent(),
+                contentSanitizer.imageIds(doc.getContent()));
+    }
+
+    private static int revisionOf(KbDoc doc) {
+        return doc.getRevision() == null ? 0 : doc.getRevision();
     }
 
     @Override
@@ -877,6 +907,9 @@ public class KbWorkServiceImpl implements KbWorkService {
         docMemberRepository.deleteByDocId(doc.getId());
         imageService.deleteForDoc(doc.getId());
         attachmentService.softDeleteBusinessAttachments(KbBusinessTypes.KB_DOC, doc.getId());
+        // 删文档 = 全部版本立即不可见（#648，ADR 0110）：kb.doc 与 kb.doc.version 两类附件行都置
+        // DELETED，引用计数归零后对象在 afterCommit 物理删；版本行保留不删。
+        versionService.softDeleteVersionAttachments(doc.getId());
     }
 
     private KbSpace requireSpace(Long spaceId) {
@@ -1222,6 +1255,8 @@ public class KbWorkServiceImpl implements KbWorkService {
         vo.setCanDelete(canDelete);
         vo.setCanShare(canShare);
         vo.setCanWithdraw(canWithdraw);
+        vo.setCurrentVersion(doc.getCurrentVersion() == null ? 0 : doc.getCurrentVersion());
+        vo.setRevision(revisionOf(doc));
         vo.setAttachments(attachments);
         return vo;
     }

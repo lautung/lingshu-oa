@@ -26,9 +26,12 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
         return baseMapper.selectTreeNodesBySpace(spaceId);
     }
 
-    /** 按标题 LIKE 检索空间内未删节点元数据（不读 content）。 */
-    public List<KbDoc> searchByTitle(Long spaceId, String keywordPattern) {
-        return baseMapper.searchByTitle(spaceId, keywordPattern);
+    /**
+     * 按标题 LIKE 检索空间内可读节点元数据（不读 content）；可读谓词在 SQL 内由
+     * {@code readableDocPredicate} 唯一 owner 判定（#651，ADR 0112）。
+     */
+    public List<KbDoc> searchByTitle(Long spaceId, String keywordPattern, Long userId, Long deptId) {
+        return baseMapper.searchByTitle(spaceId, keywordPattern, userId, deptId);
     }
 
     /** 查询子树节点（用于计算子树高度及移动时重算 ancestors）。 */
@@ -116,10 +119,13 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
      * 只写文档编辑允许列（#506）：{@code title/content/status/publish_time/sort_no/updated_by}，
      * 不碰 {@code parent_id/ancestors/node_type}，避免整行回写覆盖并发移动或状态流转。
      * 显式 set 让 {@code publish_time} 可写 null；传实体壳刷新 {@code update_time}（ADR 0031）。
+     *
+     * <p>编辑基线（#648，ADR 0110）：每次写标题/正文都 {@code revision = revision + 1}；{@code baseRevision}
+     * 非空时追加 {@code AND revision = ?} 做 CAS，0 行即与他人保存冲突（或并发删文档）。
      */
     public int updateDocEditable(Long id, Long spaceId, String title, String content,
                                  Integer status, LocalDateTime publishTime, Integer sortNo,
-                                 Long updatedBy) {
+                                 Long updatedBy, Integer baseRevision) {
         LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
         update.eq(KbDoc::getId, id)
                 .eq(KbDoc::getSpaceId, spaceId)
@@ -129,12 +135,17 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
                 .set(KbDoc::getStatus, status)
                 .set(KbDoc::getPublishTime, publishTime)
                 .set(KbDoc::getSortNo, sortNo)
-                .set(KbDoc::getUpdatedBy, updatedBy);
+                .set(KbDoc::getUpdatedBy, updatedBy)
+                .setSql("revision = revision + 1");
+        if (baseRevision != null) {
+            update.eq(KbDoc::getRevision, baseRevision);
+        }
         return baseMapper.update(new KbDoc(), update);
     }
 
     /**
-     * 发布 CAS（#506）：只写 {@code status=1/publish_time/updated_by}，保留并发编辑的标题、正文与父级。
+     * 发布 CAS（#506）：只写 {@code status=1/publish_time/updated_by}，保留并发编辑的标题、正文与父级；
+     * 推进编辑基线（#648）。
      */
     public int markDocPublished(Long id, Long spaceId, LocalDateTime publishTime, Long updatedBy) {
         LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
@@ -143,12 +154,13 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
                 .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
                 .set(KbDoc::getStatus, 1)
                 .set(KbDoc::getPublishTime, publishTime)
-                .set(KbDoc::getUpdatedBy, updatedBy);
+                .set(KbDoc::getUpdatedBy, updatedBy)
+                .setSql("revision = revision + 1");
         return baseMapper.update(new KbDoc(), update);
     }
 
     /**
-     * 撤回 CAS（#506）：只写 {@code status=0/updated_by}，保留并发编辑的正文与父级。
+     * 撤回 CAS（#506）：只写 {@code status=0/updated_by}，保留并发编辑的正文与父级；推进编辑基线（#648）。
      */
     public int markDocWithdrawn(Long id, Long spaceId, Long updatedBy) {
         LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
@@ -156,8 +168,18 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
                 .eq(KbDoc::getSpaceId, spaceId)
                 .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
                 .set(KbDoc::getStatus, 0)
-                .set(KbDoc::getUpdatedBy, updatedBy);
+                .set(KbDoc::getUpdatedBy, updatedBy)
+                .setSql("revision = revision + 1");
         return baseMapper.update(new KbDoc(), update);
+    }
+
+    /** 版本快照写入后把文档的当前版本号推进到 {@code versionNo}（#648，ADR 0110；不改 update_time）。 */
+    public int updateCurrentVersion(Long id, Long spaceId, int versionNo) {
+        LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
+        update.eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .set(KbDoc::getCurrentVersion, versionNo);
+        return baseMapper.update(null, update);
     }
 
     /** CAS 软删文档（BaseMapper 逻辑删经 {@code @TableLogic}，只作用于 DOC 节点）。 */

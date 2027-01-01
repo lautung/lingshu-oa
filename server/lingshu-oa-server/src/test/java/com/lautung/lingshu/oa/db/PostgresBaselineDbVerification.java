@@ -45,7 +45,8 @@ class PostgresBaselineDbVerification {
             "expense_claim", "expense_claim_item", "expense_invoice",
             "hr_employee", "hr_employee_change", "hr_employee_contract",
             "hr_resign", "hr_transfer",
-            "kb_doc", "kb_doc_member", "kb_image", "kb_space", "kb_space_member",
+            "kb_chunk", "kb_doc", "kb_doc_member", "kb_doc_version", "kb_doc_restore_draft", "kb_image",
+            "kb_index_outbox", "kb_space", "kb_space_member",
             "meeting_room", "meeting_room_booking",
             "oa_attachment", "oa_business_template", "oa_notice", "oa_notice_image",
             "oa_notice_read", "oa_process", "oa_process_add_sign_task",
@@ -66,11 +67,11 @@ class PostgresBaselineDbVerification {
         String pgDatabase = PostgresTestDatabase.createEmptyDatabase("pg_baseline");
         Flyway pgFlyway = PostgresTestDatabase.flyway(pgDatabase, MIGRATION_LOCATION);
         MigrateResult pgResult = pgFlyway.migrate();
-        assertEquals(3, pgResult.migrationsExecuted, "PG 空库应执行 V1 基线、V2 唯一约束与 V3 兼容口径");
-        assertEquals("3", pgFlyway.info().current().getVersion().getVersion());
+        assertEquals(6, pgResult.migrationsExecuted, "PG 空库应执行至 V6 检索索引与 Outbox");
+        assertEquals("6", pgFlyway.info().current().getVersion().getVersion());
 
         Snapshot pg = snapshot(PostgresTestDatabase.connect(pgDatabase));
-        assertEquals(64, pg.tables().size(), "PG V1 应包含最终 64 张业务表");
+        assertEquals(68, pg.tables().size(), "含 kb_chunk 与 kb_index_outbox");
         assertEquals(EXPECTED_BUSINESS_TABLES, pg.tables(), "PG 业务表集合应与最终结构一致");
 
         try (Connection connection = PostgresTestDatabase.connect(pgDatabase)) {
@@ -82,12 +83,12 @@ class PostgresBaselineDbVerification {
     void postgresBaselineMigrationIsIdempotent() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_idempotent");
         Flyway first = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
-        assertEquals(3, first.migrate().migrationsExecuted, "空库首次迁移执行 V1 + V2 + V3");
+        assertEquals(6, first.migrate().migrationsExecuted, "空库首次迁移执行 V1 至 V6");
 
         Snapshot before = snapshot(PostgresTestDatabase.connect(database));
         Flyway second = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
         assertEquals(0, second.migrate().migrationsExecuted, "重复启动/重复 migrate 不应再执行迁移");
-        assertEquals(3, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
+        assertEquals(6, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
                 "重复 migrate 不应写入新的迁移记录");
         Snapshot after = snapshot(PostgresTestDatabase.connect(database));
         assertEquals(before.counts(), after.counts(), "重复迁移后行数不应变化");
@@ -150,9 +151,8 @@ class PostgresBaselineDbVerification {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_demo");
         Flyway flyway = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION,
                 DEMO_MIGRATION_LOCATION);
-        assertEquals(12, flyway.migrate().migrationsExecuted,
-                "PG 演示路径应执行 V1 + V2 + V3 + 9 个演示迁移");
-        assertEquals("159", flyway.info().current().getVersion().getVersion());
+        assertEquals(16, flyway.migrate().migrationsExecuted, "PG 演示路径应执行 V1 至 V6 和 10 个演示迁移");
+        assertEquals("160", flyway.info().current().getVersion().getVersion());
 
         try (Connection connection = PostgresTestDatabase.connect(database)) {
             assertEquals(5, queryLong(connection, "SELECT COUNT(*) FROM sys_user"));
@@ -176,6 +176,16 @@ class PostgresBaselineDbVerification {
             assertEquals(0, queryLong(connection,
                     "SELECT COUNT(*) FROM oa_process_template "
                             + "WHERE process_definition_key = 'demoApproval' AND status = 1"));
+            // V160 知识库版本基线回填（#648，ADR 0110）：V150 演示种子里 3 篇已发布文档各建 V1，
+            // 草稿「项目周报草稿」不建版本；重复 migrate 不再新增。
+            assertEquals(3, queryLong(connection,
+                    "SELECT COUNT(*) FROM kb_doc_version WHERE version_no = 1 AND change_note = '历史发布基线'"));
+            assertEquals(3, queryLong(connection,
+                    "SELECT COUNT(*) FROM kb_doc WHERE node_type = 'DOC' AND status = 1 "
+                            + "AND is_deleted = 0 AND current_version = 1"));
+            assertEquals(1, queryLong(connection,
+                    "SELECT COUNT(*) FROM kb_doc WHERE node_type = 'DOC' AND status = 0 "
+                            + "AND is_deleted = 0 AND current_version = 0"));
         }
 
         assertEquals(0, PostgresTestDatabase.flyway(database, MIGRATION_LOCATION,
@@ -301,11 +311,11 @@ class PostgresBaselineDbVerification {
                     grantsByRole.put(rs.getString(1), rs.getLong(2));
                 }
             }
-            assertEquals(Map.of("config_admin", 11L, "super_admin", 123L, "finance", 5L),
+            assertEquals(Map.of("config_admin", 11L, "super_admin", 124L, "finance", 5L),
                     grantsByRole, "菜单授予应按角色与基线一致");
 
-            assertEquals(125, queryLong(connection, "SELECT COUNT(*) FROM sys_menu"));
-            assertEquals(139, queryLong(connection, "SELECT COUNT(*) FROM sys_role_menu"));
+            assertEquals(126, queryLong(connection, "SELECT COUNT(*) FROM sys_menu"));
+            assertEquals(140, queryLong(connection, "SELECT COUNT(*) FROM sys_role_menu"));
             assertEquals(1, queryLong(connection,
                     "SELECT COUNT(*) FROM sys_user_role ur JOIN sys_user u ON u.id = ur.user_id "
                             + "JOIN sys_role r ON r.id = ur.role_id "

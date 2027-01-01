@@ -25,6 +25,9 @@ public interface BusinessAttachmentAccessPort {
     /** 本端口归属的业务类型（值域 {@code <域>.<单据>}，如 expense.invoice、kb.doc）；全局唯一。 */
     String businessType();
 
+    default void lockForWrite(Long businessId) {
+    }
+
     /** 当前用户能否在 {@code businessId} 上上传或移除附件（业务可编辑且用户有写权）。 */
     boolean canUpload(SysUser user, Long businessId);
 

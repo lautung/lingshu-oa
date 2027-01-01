@@ -1,8 +1,13 @@
+import {
+  createKbVersionHistory,
+  resolveStaleVersionOpen,
+  type KbRestoreAdapter,
+} from './kb-version'
 import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
 import { AttachmentUploadError } from '@/utils/attachments'
 import { computed, reactive, ref } from 'vue'
 
-import { failureMessage } from '@/request/request-failure'
+import { BusinessRequestFailure, failureMessage } from '@/request/request-failure'
 
 export type KbVisibility = 'ALL_READ' | 'ALL_EDIT' | 'RESTRICTED' | 'PRIVATE'
 export type KbRole = 'READ' | 'EDIT' | 'ADMIN'
@@ -90,6 +95,10 @@ export interface KbDocDetail extends KbDocTreeNode {
   myRole?: KbRole | null
   canWithdraw: boolean
   attachments: KbDocAttachmentRecord[]
+  /** 当前版本号（#648，ADR 0110）：草稿为 0，每次发布生效且内容变化时递增。 */
+  currentVersion?: number
+  /** 编辑基线（#648，ADR 0110）：每次写标题/正文递增，再次保存时作 baseRevision 带回。 */
+  revision?: number
 }
 
 export interface KbDocSavePayload {
@@ -107,6 +116,89 @@ export interface KbDocUpdatePayload {
   content?: string
   status?: number
   sortNo?: number
+  /** 编辑基线（#648）：带了就 CAS，与服务端当前 revision 不同即 201 冲突拒绝且不写任何列。 */
+  baseRevision?: number
+}
+
+/** 知识文档版本列表项（#648，ADR 0110）：只对可读且有效角色 ≥ EDIT 的用户返回，不含正文。 */
+export interface KbDocVersionRecord {
+  id: number
+  versionNo: number
+  title: string
+  editorId: number
+  editorName?: string | null
+  publishTime?: string | null
+  changeNote?: string | null
+  hasDigest: boolean
+}
+
+export type KbDocDiffOpType = 'equal' | 'insert' | 'delete'
+
+/** 文本块级差异的一个操作段：insert 只在目标侧（新增），delete 只在来源侧（删除）。 */
+export interface KbDocDiffOp {
+  type: KbDocDiffOpType
+  blocks: string[]
+}
+
+/** 版本对比中的文件差异分组（#649，ADR 0110）：新增 / 删除 / 未变三组。 */
+export interface KbDocFileDiff<T> {
+  added: T[]
+  removed: T[]
+  unchanged: T[]
+}
+
+/** 版本对比结果：任意两版对比与「本地未保存草稿 vs 当前内容」冲突对比共用同一形状。 */
+export interface KbDocVersionDiff {
+  fromVersionNo: number
+  toVersionNo: number
+  titleChanged: boolean
+  fromTitle?: string | null
+  toTitle?: string | null
+  ops: KbDocDiffOp[]
+  /** 图片差异（#649）：按 kb_image.id 比较；仅任意两版对比返回。 */
+  imageDiff?: KbDocFileDiff<number>
+  /**
+   * 附件差异（#649）：按 object_key 判定同一文件；项的 id 是该版本自有的 kb.doc.version 行 id，
+   * 下载走业务键 kb.doc.version + 版本行 id；仅任意两版对比返回。
+   */
+  attachmentDiff?: KbDocFileDiff<KbDocAttachmentRecord>
+  /** 仅冲突对比返回：文档当前版本号与最新编辑基线（再次保存必须改用它作 baseRevision）。 */
+  currentVersionNo?: number
+  revision?: number
+}
+
+/** 知识文档版本详情（#649，ADR 0110）：标题 / 已消毒正文 / 图片 id / 版本自有附件行。 */
+export interface KbDocVersionDetail {
+  id: number
+  versionNo: number
+  docId: number
+  title: string
+  content?: string | null
+  imageIds: number[]
+  attachments: KbDocAttachmentRecord[]
+  editorId: number
+  editorName?: string | null
+  publishTime?: string | null
+  changeNote?: string | null
+}
+
+export interface KbDocVersionComparePayload {
+  title: string
+  content?: string
+}
+
+/** 保存冲突态（#648）：编辑态与本地修改都保留，等用户对比后显式决定，禁止静默覆盖。 */
+export interface KbDocConflictState {
+  docId: number
+  spaceId: number
+  /** 发生冲突时提交所带的（已过期的）编辑基线 */
+  baseRevision: number | null
+  /** 「本地草稿 vs 当前内容」差异；点「查看差异」后才有 */
+  diff: KbDocVersionDiff | null
+  loadingDiff: boolean
+  diffError: string
+  /** 冲突对比回传的最新编辑基线 */
+  revision: number | null
 }
 
 export interface KbImageUploadResult {
@@ -148,6 +240,25 @@ export const KB_DOC_ATTACHMENT_BUSINESS_TYPE = 'kb.doc'
 export const KB_DOC_MAX_ATTACHMENTS = 20
 export const KB_DOC_CONTENT_MAX_LENGTH = 100000
 export const KB_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+/**
+ * 服务端编辑基线冲突的稳定文案片段（#648，ADR 0110）。
+ * 服务端 `KbWorkServiceImpl.REVISION_CONFLICT_MESSAGE` 是「文档已被他人修改，请对比后再保存」，
+ * 由 H2 合同测试钉死；客户端只认片段，避免与标点耦合。
+ */
+export const KB_REVISION_CONFLICT_MESSAGE_FRAGMENT = '文档已被他人修改'
+
+/**
+ * 保存失败是否为「编辑基线冲突」：业务码 201 + 稳定文案片段。
+ * 这是客户端识别冲突的唯一判据，`submitDoc` 据此保留编辑态与本地修改而不是当普通失败处理。
+ */
+export function isKbRevisionConflict(failure: unknown): boolean {
+  return (
+    failure instanceof BusinessRequestFailure &&
+    failure.businessCode === 201 &&
+    failureMessage(failure).includes(KB_REVISION_CONFLICT_MESSAGE_FRAGMENT)
+  )
+}
 
 export const KB_PERMISSIONS = {
   spaceAdd: 'kb:space:add',
@@ -324,7 +435,7 @@ export function validateFolderForm(title: string): string | null {
   return null
 }
 
-export interface KbWorkAdapter {
+export interface KbWorkAdapter extends KbRestoreAdapter {
   listSpaces(): Promise<KbSpaceRecord[]>
   getTree(spaceId: number): Promise<KbDocTreeNode[]>
   searchNodes(spaceId: number, keyword: string): Promise<KbDocTreeNode[]>
@@ -341,6 +452,16 @@ export interface KbWorkAdapter {
   uploadDocAttachment(docId: number, file: File): Promise<KbDocAttachmentRecord>
   getDocAttachmentDownloadUrl(docId: number, attachmentId: number): Promise<string>
   removeDocAttachment(docId: number, attachmentId: number): Promise<void>
+  /** 文档版本列表（最新在前）；#648，ADR 0110。 */
+  listDocVersions(docId: number): Promise<KbDocVersionRecord[]>
+  getDocVersion(docId: number, version: number): Promise<KbDocVersionDetail>
+  diffDocVersions(docId: number, from: number, to: number): Promise<KbDocVersionDiff>
+  getVersionAttachmentDownloadUrl(rowId: number, attachmentId: number): Promise<string>
+  /** 「本地未保存草稿 vs 当前内容」差异；#648，ADR 0110。 */
+  diffDocAgainstCurrent(
+    docId: number,
+    payload: KbDocVersionComparePayload,
+  ): Promise<KbDocVersionDiff>
   confirm(message: string, title: string): Promise<boolean>
   notify(type: 'success' | 'warning' | 'error', message: string): void
   openUrl(url: string): void
@@ -359,6 +480,8 @@ interface KbEditTarget {
   spaceId: number
   docId: number | null
   parentId: number
+  /** 进入编辑时的编辑基线（#648）：提交时作 baseRevision 带回；新建文档没有 */
+  revision?: number
 }
 
 interface KbDocTarget {
@@ -400,6 +523,26 @@ export function createKbWork(adapter: KbWorkAdapter) {
   const searchKeyword = ref('')
   const searchActive = ref(false)
   const searchResults = ref<KbDocTreeNode[]>([])
+  // #648（ADR 0110）：编辑基线冲突态与版本历史抽屉
+  const docConflict = ref<KbDocConflictState | null>(null)
+  const history = createKbVersionHistory({
+    getRestoreDraft: adapter.getRestoreDraft,
+    restoreVersion: adapter.restoreVersion,
+    cancelRestore: adapter.cancelRestore,
+    publishRestore: adapter.publishRestore,
+    async getCurrentRevision(id) {
+      return (await adapter.getDocDetail(id)).revision
+    },
+    async restored(id) {
+      if (currentDocumentTarget()?.docId === id && (await loadDocDetail(id))) await loadTree()
+    },
+    listVersions: adapter.listDocVersions,
+    getVersion: (id, version) => adapter.getDocVersion(id, version),
+    diffVersions: adapter.diffDocVersions,
+    getAttachmentDownloadUrl: adapter.getVersionAttachmentDownloadUrl,
+    notify: adapter.notify,
+    openUrl: adapter.openUrl,
+  })
 
   const currentSpace = computed(
     () => spaces.value.find((space) => space.id === currentSpaceId.value) ?? null,
@@ -424,6 +567,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
   let attachmentUploadSequence = 0
   let attachmentDownloadSequence = 0
   let attachmentRemoveSequence = 0
+  let conflictDiffSequence = 0
   let selectionEpoch = 0
   let editRevision = 0
   let editTarget: KbEditTarget | null = null
@@ -441,6 +585,8 @@ export function createKbWork(adapter: KbWorkAdapter) {
     attachmentUploadSequence += 1
     attachmentDownloadSequence += 1
     attachmentRemoveSequence += 1
+    history.close()
+    conflictDiffSequence += 1
     loadingTree.value = false
     loadingDoc.value = false
     savingDoc.value = false
@@ -452,6 +598,11 @@ export function createKbWork(adapter: KbWorkAdapter) {
     selectedNode.value = null
     docDetail.value = null
     docLoadError.value = ''
+  }
+
+  function clearConflict(): void {
+    conflictDiffSequence += 1
+    docConflict.value = null
   }
 
   function resetEditForm(): void {
@@ -470,6 +621,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     savingDoc.value = false
     uploadingImage.value = false
     imageSequence += 1
+    clearConflict()
     resetEditForm()
   }
 
@@ -642,7 +794,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     return true
   }
 
-  async function openDocByQuery(docId: number): Promise<boolean> {
+  async function openDocByQuery(docId: number, version: number | null = null): Promise<boolean> {
     if (editingDoc.value && isDirty.value) {
       const epoch = selectionEpoch
       const revision = editRevision
@@ -683,6 +835,18 @@ export function createKbWork(adapter: KbWorkAdapter) {
         }
       }
       selectedNode.value = findTreeNode(treeNodes.value, detail.id)
+      const decision = resolveStaleVersionOpen(detail, version)
+      if (decision.kind === 'stale') adapter.notify('warning', decision.notice)
+      if (
+        decision.kind === 'history' &&
+        (await history.open(
+          detail.id,
+          decision.currentVersionNo,
+          detail.status === 1 ? detail.revision : undefined,
+        ))
+      ) {
+        await history.viewVersion(decision.requestedVersionNo)
+      }
       return true
     } catch (error) {
       if (sequence === detailSequence && epoch === selectionEpoch) {
@@ -708,8 +872,10 @@ export function createKbWork(adapter: KbWorkAdapter) {
     docForm.content = detail.content || ''
     docForm.status = detail.status
     baseline.value = { title: docForm.title, content: docForm.content }
-    editTarget = { spaceId, docId: detail.id, parentId: detail.parentId }
+    editTarget = { spaceId, docId: detail.id, parentId: detail.parentId, revision: detail.revision }
     editRevision += 1
+    // 新的编辑会话从当前详情重新起算：上一轮的冲突态不再成立
+    clearConflict()
     return true
   }
 
@@ -811,6 +977,9 @@ export function createKbWork(adapter: KbWorkAdapter) {
               title,
               content,
               status: targetStatus,
+              // 编辑基线（#648，ADR 0110）：始终带进入编辑时的 revision，服务端据此 CAS；
+              // 详情没有回传 revision（旧服务端）时为 undefined，JSON 序列化会丢弃，保持旧行为
+              baseRevision: target.revision,
             })
       if (
         sequence !== saveSequence ||
@@ -832,11 +1001,108 @@ export function createKbWork(adapter: KbWorkAdapter) {
         if (node) selectedNode.value = node
       }
       return true
-    } catch {
+    } catch (error) {
+      // 编辑基线冲突（#648，ADR 0110）：保留编辑态与本地修改，置冲突态让用户对比后显式决定——
+      // 「载入最新版本」或「放弃本地修改」，禁止静默覆盖。其他失败沿用旧行为（错误由请求层上屏）。
+      // 迟到的冲突回包不落到已切换的文档上：与成功路径用同一组归属判据。
+      if (
+        targetDocId != null &&
+        isKbRevisionConflict(error) &&
+        sequence === saveSequence &&
+        revision === editRevision &&
+        currentSpaceId.value === target.spaceId &&
+        selectedNode.value?.id === targetDocId &&
+        docDetail.value?.id === targetDocId
+      ) {
+        conflictDiffSequence += 1
+        docConflict.value = {
+          docId: targetDocId,
+          spaceId: target.spaceId,
+          baseRevision: target.revision ?? null,
+          diff: null,
+          loadingDiff: false,
+          diffError: '',
+          revision: null,
+        }
+      }
       return false
     } finally {
       if (sequence === saveSequence) savingDoc.value = false
     }
+  }
+
+  /** 冲突态下按需拉「本地草稿 vs 当前内容」差异（#648）：复用服务端唯一的 diff owner。 */
+  async function loadConflictDiff(): Promise<boolean> {
+    const conflict = docConflict.value
+    const target = editTarget
+    if (!conflict || !editingDoc.value || !target || target.docId !== conflict.docId) return false
+    if (currentSpaceId.value !== conflict.spaceId) return false
+    const sequence = ++conflictDiffSequence
+    const revision = editRevision
+    conflict.loadingDiff = true
+    conflict.diffError = ''
+    try {
+      const diff = await adapter.diffDocAgainstCurrent(conflict.docId, {
+        title: docForm.title.trim(),
+        content: docForm.content || '',
+      })
+      if (sequence !== conflictDiffSequence || revision !== editRevision) return false
+      if (docConflict.value !== conflict) return false
+      conflict.diff = diff
+      conflict.revision = diff.revision ?? null
+      return true
+    } catch (error) {
+      if (sequence === conflictDiffSequence && docConflict.value === conflict) {
+        conflict.diffError = failureMessage(error) || '差异读取失败'
+      }
+      return false
+    } finally {
+      if (sequence === conflictDiffSequence && docConflict.value === conflict) {
+        conflict.loadingDiff = false
+      }
+    }
+  }
+
+  /** 冲突态下「载入最新版本」：丢弃本地修改、以最新内容与最新基线继续编辑（需确认）。 */
+  async function loadLatestDocVersion(): Promise<boolean> {
+    const conflict = docConflict.value
+    const target = currentDocumentTarget()
+    if (!conflict || !target || target.docId !== conflict.docId || !editingDoc.value) return false
+    const revision = editRevision
+    const confirmed = await adapter.confirm(
+      '载入最新版本会丢弃本地未保存的修改，确认继续？',
+      '载入最新版本',
+    )
+    if (!confirmed || revision !== editRevision || !matchesDocumentTarget(target)) return false
+    const loaded = await loadDocDetail(target.docId)
+    if (!loaded) return false
+    return startEditDoc()
+  }
+
+  /** 冲突态下「放弃本地修改」：退出编辑并以最新内容刷新只读区（需确认）。 */
+  async function discardLocalChanges(): Promise<boolean> {
+    const conflict = docConflict.value
+    const target = currentDocumentTarget()
+    if (!conflict || !target || target.docId !== conflict.docId || !editingDoc.value) return false
+    const revision = editRevision
+    const confirmed = await adapter.confirm('放弃本地未保存的修改并查看最新内容？', '放弃本地修改')
+    if (!confirmed || revision !== editRevision || !matchesDocumentTarget(target)) return false
+    exitEdit()
+    await loadDocDetail(target.docId)
+    return true
+  }
+
+  /** 打开版本历史抽屉并读取当前文档的版本列表（#648，ADR 0110）。 */
+  async function openVersionHistory(): Promise<boolean> {
+    const target = currentDocumentTarget()
+    if (!target) return false
+    if (!docDetail.value?.canEdit) return false
+    const detail = docDetail.value
+    return history.open(
+      target.docId,
+      detail.currentVersion ?? 0,
+      detail.status === 1 ? detail.revision : undefined,
+    )
   }
 
   async function publishDoc(): Promise<boolean> {
@@ -1003,10 +1269,13 @@ export function createKbWork(adapter: KbWorkAdapter) {
     }
   }
 
-  async function init(queryDocId: number | null = null): Promise<void> {
+  async function init(
+    queryDocId: number | null = null,
+    version: number | null = null,
+  ): Promise<void> {
     await loadSpaces()
     if (queryDocId != null) {
-      await openDocByQuery(queryDocId)
+      await openDocByQuery(queryDocId, version)
     }
   }
 
@@ -1030,6 +1299,12 @@ export function createKbWork(adapter: KbWorkAdapter) {
     searchKeyword,
     searchActive,
     searchResults,
+    docConflict,
+    history,
+    versions: history.versions,
+    loadingVersions: history.loadingVersions,
+    versionsError: history.versionsError,
+    versionsDrawerOpen: history.isOpen,
     currentSpace,
     canEditSpace,
     canManageMembers,
@@ -1046,6 +1321,11 @@ export function createKbWork(adapter: KbWorkAdapter) {
     openCreateDoc,
     cancelEditDoc,
     submitDoc,
+    loadConflictDiff,
+    loadLatestDocVersion,
+    discardLocalChanges,
+    openVersionHistory,
+    closeVersionHistory: history.close,
     publishDoc,
     withdrawDoc,
     deleteDoc,

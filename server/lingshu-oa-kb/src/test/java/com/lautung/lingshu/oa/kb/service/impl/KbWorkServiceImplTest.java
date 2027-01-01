@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.repository.KbUserDeptRepository;
 import com.lautung.lingshu.oa.kb.service.KbImageService;
 import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
+import com.lautung.lingshu.oa.kb.version.service.KbDocVersionService;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbDocMember;
 import com.lautung.lingshu.oa.model.kb.KbNodeType;
@@ -54,6 +55,7 @@ class KbWorkServiceImplTest {
             mock(KbContentSanitizer.class),
             mock(KbImageService.class),
             mock(AttachmentService.class),
+            mock(KbDocVersionService.class),
             mock(PlatformTransactionManager.class));
 
     @Test

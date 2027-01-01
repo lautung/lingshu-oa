@@ -65,6 +65,7 @@ function harness(options = {}) {
     getAttachmentDownloadUrl: vi.fn(async () => 'http://localhost/download/x'),
     notify: vi.fn((type, message) => notices.push({ type, message })),
     openUrl: vi.fn((url) => openedUrls.push(url)),
+    getCurrentRevision: vi.fn(async () => 8),
     ...options,
   }
   const history = createKbVersionHistory(adapter)
@@ -179,6 +180,41 @@ describe('kb version history state machine', () => {
     expect(adapter.publishRestore).toHaveBeenCalledWith(7, 'abc', 8)
     expect(adapter.restored).toHaveBeenCalledWith(7)
     expect(history.isOpen.value).toBe(false)
+  })
+
+  it('uses a refreshed document revision when recreating after a publish conflict and cancel', async () => {
+    const draft = { draftId: 'abc', baseRevision: 8, currentVersion: 3, source: detail(1) }
+    let currentRevision = 8
+    const { history, adapter } = harness({
+      getCurrentRevision: vi.fn(async () => currentRevision),
+      getRestoreDraft: vi.fn(async () => draft),
+      restoreVersion: vi.fn(async (_id, versionNo, baseRevision) => ({
+        ...draft,
+        baseRevision,
+        source: detail(versionNo),
+      })),
+      cancelRestore: vi.fn(),
+      publishRestore: vi
+        .fn()
+        .mockRejectedValue(
+          new BusinessRequestFailure('retryable', '文档已被他人修改，请对比后再保存', 201),
+        ),
+    })
+    await history.open(7, 3, 8)
+    await history.viewVersion(1)
+    await history.restoreVersion()
+
+    currentRevision = 9
+    await history.publishRestore()
+    expect(history.restoreError.value).toContain('文档已被他人修改')
+    expect(history.draft.value).not.toBeNull()
+
+    await history.cancelRestore()
+    expect(history.draft.value).toBeNull()
+    await history.restoreVersion()
+
+    expect(adapter.restoreVersion).toHaveBeenLastCalledWith(7, 1, 9)
+    expect(history.draft.value.baseRevision).toBe(9)
   })
 
   it('loads the version list for the doc and exposes it newest first', async () => {

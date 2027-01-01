@@ -530,6 +530,9 @@ export function createKbWork(adapter: KbWorkAdapter) {
     restoreVersion: adapter.restoreVersion,
     cancelRestore: adapter.cancelRestore,
     publishRestore: adapter.publishRestore,
+    async getCurrentRevision(id) {
+      return (await adapter.getDocDetail(id)).revision
+    },
     async restored(id) {
       if (currentDocumentTarget()?.docId === id && (await loadDocDetail(id))) await loadTree()
     },

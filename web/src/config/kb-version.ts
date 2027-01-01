@@ -54,6 +54,7 @@ export interface KbRestoreAdapter {
 }
 
 export interface KbVersionHistoryAdapter extends KbRestoreAdapter {
+  getCurrentRevision(id: number): Promise<number | undefined>
   restored(id: number): Promise<void>
   /** 版本列表（最新在前）；服务端要求可读且有效角色 ≥ EDIT。 */
   listVersions(docId: number): Promise<KbDocVersionRecord[]>
@@ -268,7 +269,10 @@ export function createKbVersionHistory(adapter: KbVersionHistoryAdapter) {
     try {
       if (action === 'create') {
         if (active || !selected.value || revision.value == null) return
-        const created = await adapter.restoreVersion(id, selected.value.versionNo, revision.value)
+        const currentRevision = await adapter.getCurrentRevision(id)
+        if (ownSession !== session || currentRevision == null) return
+        revision.value = currentRevision
+        const created = await adapter.restoreVersion(id, selected.value.versionNo, currentRevision)
         if (ownSession !== session) return
         draft.value = created
         previewRestore()

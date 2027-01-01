@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.kb.repository.KbUserDeptRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
 import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
 import com.lautung.lingshu.oa.kb.version.repository.KbDocVersionRepository;
+import com.lautung.lingshu.oa.kb.version.repository.KbDocRestoreDraftRepository;
 import com.lautung.lingshu.oa.model.kb.KbBusinessTypes;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbDocVersion;
@@ -62,6 +63,7 @@ public class KbDocVersionService {
     private static final String VERSION_NOT_FOUND = "文档版本不存在";
 
     private final KbDocVersionRepository versionRepository;
+    private final KbDocRestoreDraftRepository drafts;
     private final KbDocRepository docRepository;
     private final KbSpaceRepository spaceRepository;
     private final KbUserDeptRepository userDeptRepository;
@@ -70,6 +72,7 @@ public class KbDocVersionService {
     private final KbContentSanitizer contentSanitizer;
 
     public KbDocVersionService(KbDocVersionRepository versionRepository,
+                               KbDocRestoreDraftRepository drafts,
                                KbDocRepository docRepository,
                                KbSpaceRepository spaceRepository,
                                KbUserDeptRepository userDeptRepository,
@@ -77,6 +80,7 @@ public class KbDocVersionService {
                                AttachmentService attachmentService,
                                KbContentSanitizer contentSanitizer) {
         this.versionRepository = versionRepository;
+        this.drafts = drafts;
         this.docRepository = docRepository;
         this.spaceRepository = spaceRepository;
         this.userDeptRepository = userDeptRepository;
@@ -149,6 +153,7 @@ public class KbDocVersionService {
      * 在删文档的同一事务内调用。
      */
     public void softDeleteVersionAttachments(Long docId) {
+        drafts.removeById(docId);
         for (KbDocVersion version : versionRepository.listByDocIdOrderByVersionNoDesc(docId)) {
             attachmentService.softDeleteBusinessAttachments(KbBusinessTypes.KB_DOC_VERSION, version.getId());
         }
@@ -269,7 +274,7 @@ public class KbDocVersionService {
      * 版本读面的文档门槛：文档存在且为 DOC（否则 201「文档不存在」，软删后同样不可见）→ 可读
      * （草稿隔离，否则 205）→ 需要时有效角色 ≥ EDIT（归档降级为 READ 自然被拒，否则 205）。
      */
-    private KbDoc requireReadableDoc(Long userId, Long docId, boolean requireEdit) {
+    KbDoc requireReadableDoc(Long userId, Long docId, boolean requireEdit) {
         KbDoc doc = docId == null ? null : docRepository.getById(docId);
         if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {
             throw new BusinessException(201, NOT_FOUND);

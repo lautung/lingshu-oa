@@ -94,6 +94,9 @@ class PostgresKbVersionDbIntegration {
     private KbWorkService workService;
 
     @Autowired
+    private com.lautung.lingshu.oa.kb.version.service.KbDocRestoreService restore;
+
+    @Autowired
     private KbDocRepository docRepository;
 
     @Autowired
@@ -218,6 +221,23 @@ class PostgresKbVersionDbIntegration {
             assertEquals(1, count(statement, "SELECT COUNT(*) FROM kb_doc_version"));
             assertEquals(6, count(statement, "SELECT COUNT(*) FROM oa_attachment"), "2 源 + 2 版本行 + 已删行 + 草稿行");
         }
+    }
+
+    @Test
+    void publishAndNormalEditCompeteForOneRevision() throws Exception {
+        long docId = createPublished(EDITOR_A, "原版", "<p>旧</p>");
+        workService.updateDoc(EDITOR_B, updateRequest(docId, "现行", "<p>新</p>", 1));
+        var preview = restore.create(EDITOR_A, docId, 1, 2);
+        List<Throwable> results = ConcurrencyContractSupport.runConcurrent(List.of(
+                () -> restore.publish(EDITOR_A, docId, preview.draftId(), 2),
+                () -> workService.updateDoc(EDITOR_B, updateRequest(docId, "另存", "<p>另存</p>", 2))));
+        assertEquals(1, results.stream().filter(java.util.Objects::isNull).count());
+        assertTrue(results.stream().anyMatch(error -> error instanceof BusinessException business
+                && business.getCode() == 201 && CONFLICT_MESSAGE.equals(business.getMessage())));
+        assertEquals(3, revisionOf(docId));
+        assertEquals(3, currentVersionOf(docId));
+        assertEquals(results.get(0) == null ? "原版" : "另存", workService.getDocDetail(EDITOR_A, docId).getTitle());
+        assertEquals(results.get(0) == null, restore.preview(EDITOR_A, docId) == null);
     }
 
     @Test
@@ -451,6 +471,7 @@ class PostgresKbVersionDbIntegration {
     }
 
     private void resetFixtures() {
+        jdbcTemplate.update("DELETE FROM kb_doc_restore_draft");
         jdbcTemplate.update("DELETE FROM oa_attachment");
         jdbcTemplate.update("DELETE FROM kb_image");
         jdbcTemplate.update("DELETE FROM kb_doc_member");

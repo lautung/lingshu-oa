@@ -124,6 +124,7 @@ class KbDocVersionContractTest {
 
     @AfterEach
     void resetFixtures() {
+        jdbcTemplate.execute("DELETE FROM kb_doc_restore_draft");
         jdbcTemplate.update("DELETE FROM oa_attachment");
         jdbcTemplate.execute("DELETE FROM kb_image");
         jdbcTemplate.execute("DELETE FROM kb_doc_member");
@@ -139,6 +140,100 @@ class KbDocVersionContractTest {
     // ---------------------------------------------------------------------
     // 首次发布 V1
     // ---------------------------------------------------------------------
+
+    @Test
+    void previewAndCancelLeavePublishedDocAlone() throws Exception {
+        String editor = authTokens.token(EDITOR_A, "restore-editor");
+        String reader = authTokens.token(READER, "restore-reader");
+        long docId = createDoc(editor, 1, "旧版", "<p>旧正文</p>");
+        assertEquals(200, codeOf(updateDocRaw(editor, docId, "新版", "<p>新正文</p>", "")));
+        String path = "/admin/kb/work/docs/" + docId;
+        String restore = path + "/versions/1/restore?baseRevision=2";
+        mockMvc.perform(post(restore).header("token", reader)).andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+        mockMvc.perform(post(restore).header("token", editor)).andExpect(jsonPath("$.data.source.title").value("旧版"));
+        mockMvc.perform(post(restore).header("token", editor)).andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("已有恢复草稿，请刷新后查看"));
+        String draft = path + "/restore-draft";
+        mockMvc.perform(get(draft).header("token", reader)).andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+        MvcResult preview = mockMvc.perform(get(draft).header("token", editor))
+                .andExpect(jsonPath("$.data.source.content").value("<p>旧正文</p>")).andReturn();
+        String id = com.jayway.jsonpath.JsonPath.read(preview.getResponse().getContentAsString(), "$.data.draftId");
+        mockMvc.perform(get(path).header("token", reader)).andExpect(jsonPath("$.data.title").value("新版"));
+        mockMvc.perform(post(draft + "/cancel?draftId=" + id).header("token", editor))
+                .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(get(draft).header("token", editor)).andExpect(jsonPath("$.data").doesNotExist());
+        assertEquals(2, detailRevision(editor, docId));
+        assertDocVersionState(docId, 2, 2);
+    }
+
+    @Test
+    void publishRestoresHistoricalFilesAndRechecksPermission() throws Exception {
+        String editor = authTokens.token(EDITOR_A, "restore-editor");
+        String reader = authTokens.token(READER, "restore-reader");
+        long docId = createDoc(editor, 1, "第一版", "开头");
+        String path = "/admin/kb/work/docs/" + docId;
+        long image = uploadImage(editor);
+        long file = uploadAndComplete(editor, docId, "second.pdf", 32);
+        assertEquals(200, codeOf(updateDocRaw(editor, docId, "第二版", img(image), "")));
+        mockMvc.perform(delete("/admin/attachments/businesses/kb.doc/" + docId + "/" + file)
+                .header("token", editor)).andExpect(jsonPath("$.code").value(200));
+        for (int version = 3; version <= 5; version++) {
+            assertEquals(200, codeOf(updateDocRaw(editor, docId, "版本" + version, "现行", "")));
+        }
+        String id = restoreDraft(editor, path, 2, 5);
+        mockMvc.perform(get(path).header("token", reader)).andExpect(jsonPath("$.data.currentVersion").value(5));
+        String publish = path + "/restore-draft/publish?baseRevision=5&draftId=" + id;
+        mockMvc.perform(post(publish).header("token", reader)).andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+        jdbcTemplate.update("UPDATE kb_space SET status = 0 WHERE id = ?", spaceId);
+        mockMvc.perform(post(publish).header("token", editor)).andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+        jdbcTemplate.update("UPDATE kb_space SET status = 1 WHERE id = ?", spaceId);
+        jdbcTemplate.update("UPDATE kb_space_member SET role='READ' WHERE target_id=?", EDITOR_A);
+        mockMvc.perform(post(publish).header("token", editor)).andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+        assertDocVersionState(docId, 5, 5);
+        jdbcTemplate.update("UPDATE kb_space_member SET role='EDIT' WHERE target_id=?", EDITOR_A);
+        mockMvc.perform(post(publish).header("token", editor)).andExpect(jsonPath("$.code").value(200));
+        assertDocVersionState(docId, 6, 6);
+        assertEquals(6, detailRevision(editor, docId));
+        mockMvc.perform(get(path).header("token", reader)).andExpect(jsonPath("$.data.title").value("第二版"));
+        mockMvc.perform(get("/admin/kb/images/" + image).header("token", reader)).andExpect(status().isOk());
+        long restored = jdbcTemplate.queryForObject("SELECT id FROM oa_attachment WHERE business_type='kb.doc' "
+                + "AND business_id=? AND status='ATTACHED'", Long.class, docId);
+        mockMvc.perform(post("/admin/attachments/businesses/kb.doc/" + docId + "/" + restored + "/download-url")
+                .header("token", reader)).andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(get(path + "/versions/diff?from=2&to=6").header("token", editor))
+                .andExpect(jsonPath("$.data.titleChanged").value(false));
+        mockMvc.perform(get(path + "/restore-draft").header("token", editor)).andExpect(jsonPath("$.data").doesNotExist());
+    }
+
+    @Test
+    void newerAttachmentOrTextCannotBeOverwrittenByPreview() throws Exception {
+        String editor = authTokens.token(EDITOR_A, "restore-editor");
+        long docId = createDoc(editor, 1, "旧版", "<p>旧正文</p>");
+        String path = "/admin/kb/work/docs/" + docId;
+        assertEquals(200, codeOf(updateDocRaw(editor, docId, "新版", "新", "")));
+        String id = restoreDraft(editor, path, 1, 2);
+        uploadAndComplete(editor, docId, "concurrent.pdf", 16);
+        String publish = path + "/restore-draft/publish?draftId=" + id + "&baseRevision=";
+        mockMvc.perform(post(publish + 2).header("token", editor)).andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(CONFLICT_MESSAGE));
+        assertEquals(200, codeOf(updateDocRaw(editor, docId, "更新", "更新", "")));
+        mockMvc.perform(post(publish + 3).header("token", editor)).andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(CONFLICT_MESSAGE));
+        mockMvc.perform(get(path + "/restore-draft").header("token", editor))
+                .andExpect(jsonPath("$.data.draftId").value(id));
+        assertDocVersionState(docId, 3, 3);
+    }
+
+    private String restoreDraft(String token, String path, int version, int revision) throws Exception {
+        MvcResult result = mockMvc.perform(post(path + "/versions/" + version + "/restore?baseRevision=" + revision)
+                .header("token", token)).andExpect(jsonPath("$.code").value(200)).andReturn();
+        return com.jayway.jsonpath.JsonPath.read(result.getResponse().getContentAsString(), "$.data.draftId");
+    }
 
     @Test
     void firstPublishWritesImmutableV1SnapshotAndDetailExposesCurrentVersion() throws Exception {

@@ -1,0 +1,5 @@
+# PostgreSQL 演示路径（#639 T01）：配合 profile pg + demo 使用（dev,demo,pg,pg-demo）。
+# application-demo.yml 的 MySQL demo 迁移位置保持不动；本 profile 必须排在 pg 与 demo 之后。
+spring:
+  flyway:
+    locations: classpath:db/pg-migration,classpath:db/pg-demo-migration

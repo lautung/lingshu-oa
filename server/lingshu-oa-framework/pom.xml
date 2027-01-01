@@ -35,6 +35,11 @@
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
         </dependency>
+        <!-- PostgreSQL JDBC 驱动（#639 并行新增 PG 路径；MySQL 驱动保留至 T06 切换） -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+        </dependency>
         <!-- Springdoc OpenAPI (替换 Knife4j) -->
         <dependency>
             <groupId>org.springdoc</groupId>

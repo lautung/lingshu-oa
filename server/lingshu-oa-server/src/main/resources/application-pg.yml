@@ -1,0 +1,22 @@
+# PostgreSQL 运行路径（#639 T01）：与 MySQL profile 并行存在，MySQL 路径保持不动。
+# 激活方式：基础路径 dev,pg；演示路径 dev,demo,pg,pg-demo（application-pg-demo.yml 追加 demo 迁移位置）。
+spring:
+  datasource:
+    type: com.zaxxer.hikari.HikariDataSource
+    driver-class-name: org.postgresql.Driver
+    # 宿主本地直连默认端口 5433（compose.pg.yaml 的 PG_PORT 默认值），避免与既有 MySQL/PostgreSQL 冲突。
+    url: jdbc:postgresql://localhost:5433/lingshu_oa
+    username: lingshu
+    password: lingshu
+    hikari:
+      maximum-pool-size: ${HIKARI_MAXIMUM_POOL_SIZE:25}
+      # 会话时区钉成 +08:00（ADR 0031）：CURRENT_TIMESTAMP 默认值、Flowable 历史与 Jackson 输出同源。
+      # PG 的 timestamp without time zone 语义对应 MySQL DATETIME；CURRENT_TIMESTAMP 转 timestamp
+      # 按会话时区解释，因此每个池连接显式设 TimeZone。
+      connection-init-sql: SET TIME ZONE 'Asia/Shanghai'
+  flyway:
+    locations: classpath:db/pg-migration
+
+# 注意：base application.yml 的 Hikari data-source-properties.nullCatalogMeansCurrent 是
+# MySQL Connector/J 专属属性；pgjdbc 忽略未知连接属性（实测不报错），因此不删 base 配置，
+# 保持 MySQL 路径（#158）不变。

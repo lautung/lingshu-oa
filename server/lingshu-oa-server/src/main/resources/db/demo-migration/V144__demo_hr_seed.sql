@@ -57,7 +57,7 @@ WHERE username = 'admin' AND is_deleted = 0 AND dept_id IS NULL
 INSERT INTO hr_employee (employee_no, user_id, name, phone, gender, dept_id, post_id, leader_id,
                          hire_date, status, remark, create_time, update_time, is_deleted)
 SELECT 'EMP0001', NULL, '艾丽丝', '13800000002', 2, d.id, p.id, NULL,
-       CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
+       CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM sys_dept d
 JOIN sys_post p ON p.name = '演示专员' AND p.is_deleted = 0
@@ -68,7 +68,7 @@ ORDER BY p.id LIMIT 1;
 INSERT INTO hr_employee (employee_no, user_id, name, phone, gender, dept_id, post_id, leader_id,
                          hire_date, status, remark, create_time, update_time, is_deleted)
 SELECT 'EMP0002', NULL, '鲍勃', '13800000003', 1, d.id, p.id, NULL,
-       CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE), 1, '演示档案：演示部门负责人（未绑定账号）',
+       CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-05') AS DATE), 1, '演示档案：演示部门负责人（未绑定账号）',
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM sys_dept d
 JOIN sys_post p ON p.name = '演示主管' AND p.is_deleted = 0
@@ -79,7 +79,7 @@ ORDER BY p.id LIMIT 1;
 INSERT INTO hr_employee (employee_no, user_id, name, phone, gender, dept_id, post_id, leader_id,
                          hire_date, status, remark, create_time, update_time, is_deleted)
 SELECT 'EMP0003', NULL, '卡萝', '13800000004', 2, d.id, p.id, NULL,
-       CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
+       CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM sys_dept d
 JOIN sys_post p ON p.name = '演示专员' AND p.is_deleted = 0

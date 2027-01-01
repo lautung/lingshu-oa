@@ -71,7 +71,7 @@ public final class PostgresTestDatabase {
         return database;
     }
 
-    /** 构建指向指定空库的 Flyway（locations 显式传入，避免误扫 MySQL 迁移目录）。 */
+    /** 构建指向指定空库的 Flyway（locations 显式传入，避免误扫 H2 测试历史迁移目录）。 */
     public static Flyway flyway(String database, String... locations) {
         return Flyway.configure()
                 .dataSource(jdbcUrl(database), USER, PASSWORD)

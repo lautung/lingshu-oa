@@ -583,7 +583,7 @@ public class ApprovalActionContractTest {
     /** 只重放 V136 的回填 UPDATE（回填幂等可重放；ALTER 只在 Flyway 首跑执行）。 */
     private void replayV136Backfill() throws Exception {
         try (InputStream stream = getClass().getResourceAsStream(
-                "/db/migration/V136__process_record_action_type.sql")) {
+                "/db/h2migration/V136__process_record_action_type.sql")) {
             String sql = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
             String body = Arrays.stream(sql.split("\n"))
                     .filter(line -> !line.strip().startsWith("--"))

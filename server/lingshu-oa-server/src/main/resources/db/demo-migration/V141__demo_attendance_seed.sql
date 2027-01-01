@@ -5,7 +5,7 @@
 -- with version 102」拒绝启动）；V141 是考勤表（V139/V140）之后的下一可用版本。
 --
 -- 全部插入由 NOT EXISTS 守住，脚本重放不新增行。日期用
--- CAST(CONCAT(YEAR(CURRENT_DATE), '-MM-DD') AS DATE) 取「当年」，MySQL 与 H2 同形。
+-- CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-MM-DD') AS DATE) 取「当年」，MySQL 与 H2 同形。
 
 -- ----------------------------
 -- 演示部门：现有演示账号都没有部门，部门负责人审批需要「alice 提交 → bob 审批」闭环。
@@ -71,58 +71,58 @@ WHERE g.name = '演示考勤组' AND g.is_deleted = 0
 -- 当年节假日：休假日（元旦/劳动节/国庆节）与补班日各若干。
 -- ----------------------------
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-01-01') AS DATE), '元旦', 1,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-01') AS DATE), '元旦', 1,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-01-01') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-01') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-05-01') AS DATE), '劳动节', 1,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-05-01') AS DATE), '劳动节', 1,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-05-01') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-05-01') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-05-02') AS DATE), '劳动节', 1,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-05-02') AS DATE), '劳动节', 1,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-05-02') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-05-02') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-05-03') AS DATE), '劳动节', 1,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-05-03') AS DATE), '劳动节', 1,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-05-03') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-05-03') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-10-01') AS DATE), '国庆节', 1,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-01') AS DATE), '国庆节', 1,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-10-01') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-01') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-10-02') AS DATE), '国庆节', 1,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-02') AS DATE), '国庆节', 1,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-10-02') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-02') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-10-03') AS DATE), '国庆节', 1,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-03') AS DATE), '国庆节', 1,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-10-03') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-03') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-02-15') AS DATE), '春节调休补班', 2,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-02-15') AS DATE), '春节调休补班', 2,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-02-15') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-02-15') AS DATE));
 
 INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-SELECT CAST(CONCAT(YEAR(CURRENT_DATE), '-10-10') AS DATE), '国庆调休补班', 2,
+SELECT CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-10') AS DATE), '国庆调休补班', 2,
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 WHERE NOT EXISTS (SELECT 1 FROM attendance_holiday
-                  WHERE holiday_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-10-10') AS DATE));
+                  WHERE holiday_date = CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-10-10') AS DATE));
 
 -- ----------------------------
 -- 年假发放示例：alice 与 admin 各 40 小时（5 天），审批通过按天扣减。

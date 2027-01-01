@@ -13,7 +13,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * db:integration 测试类的统一装配（#639 T02）：真实 PostgreSQL（{@code pg} profile + Testcontainers
+ * db:integration 测试类的统一装配（#639 T02 / #646 canonical PG）：真实 PostgreSQL（Testcontainers
  * 动态数据源）上的真实 HTTP 合同测试，沿用 test profile 的内存 Redis 与会话测试配置。
  *
  * <p>命名约定：测试类名为 {@code Postgres*DbIntegration}（不以 Test 结尾，常规 {@code mvn test}
@@ -26,7 +26,7 @@ import java.lang.annotation.Target;
 @Inherited
 @SpringBootTest
 @AutoConfigureMockMvc
-@ActiveProfiles({"test", "pg"})
+@ActiveProfiles("test")
 @Import(InMemoryRedisConfig.class)
 public @interface PostgresDbIntegrationTest {
 }

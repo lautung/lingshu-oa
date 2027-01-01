@@ -16,16 +16,19 @@ mybatis-plus:
 spring:
   datasource:
     type: com.zaxxer.hikari.HikariDataSource
-    driver-class-name: com.mysql.cj.jdbc.Driver
-    # sessionVariables 把会话时区钉成 +08:00（ADR 0031）：数据库 CURRENT_TIMESTAMP 兜底值、
-    # 引擎历史与 Jackson 输出必须同源，否则同一列里会出现两套时钟。
-    url: jdbc:mysql://localhost:3306/lingshu_oa?serverTimezone=GMT%2B8&useSSL=false&useUnicode=true&characterEncoding=utf-8&allowPublicKeyRetrieval=true&sessionVariables=time_zone='%2B08:00'
-    username: root
-    password: root
+    driver-class-name: org.postgresql.Driver
+    # 本地 PostgreSQL 默认端口 5432（与 compose.yaml 的 POSTGRES_PORT 默认值一致）。
+    url: jdbc:postgresql://localhost:5432/lingshu_oa
+    username: lingshu
+    password: lingshu
     # #147：HikariCP 默认池 10 在 ~300 req/s 就饱和（连接等待，非 CPU/慢 SQL）。
-    # 25 在 Tomcat 200 线程之下、MySQL max_connections 之上留量，可用环境变量覆盖。
+    # 25 在 Tomcat 200 线程之下、PostgreSQL 连接上限之上留量，可用环境变量覆盖。
     hikari:
       maximum-pool-size: ${HIKARI_MAXIMUM_POOL_SIZE:25}
+      # 会话时区钉成 +08:00（ADR 0031）：CURRENT_TIMESTAMP 兜底值、Flowable 引擎历史与
+      # Jackson 输出必须同源，否则同一列里会出现两套时钟。PG timestamp without time zone
+      # 的 CURRENT_TIMESTAMP 按会话时区解释，连接池初始化时显式设 TimeZone。
+      connection-init-sql: SET TIME ZONE 'Asia/Shanghai'
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: GMT+8

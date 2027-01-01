@@ -358,7 +358,7 @@ class DemoScheduleSeederTest {
                 + "INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP";
         Flyway.configure()
                 .dataSource(url, "sa", "")
-                .locations("classpath:db/migration", "classpath:db/demo-migration")
+                .locations("classpath:db/h2migration", "classpath:db/h2demomigration")
                 .load()
                 .migrate();
         return url;

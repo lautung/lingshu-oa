@@ -1,6 +1,6 @@
 package com.lautung.lingshu.oa.hr;
 
-import db.migration.V143__HrSchemaAndMenu;
+import db.h2migration.V143__HrSchemaAndMenu;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

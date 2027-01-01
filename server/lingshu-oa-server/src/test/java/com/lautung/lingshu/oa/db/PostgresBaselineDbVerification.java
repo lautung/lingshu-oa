@@ -1,11 +1,10 @@
 package com.lautung.lingshu.oa.db;
 
+import com.lautung.lingshu.oa.support.PostgresDbIntegrationSupport;
 import com.lautung.lingshu.oa.support.PostgresTestDatabase;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateResult;
 import org.junit.jupiter.api.Test;
-import org.testcontainers.mysql.MySQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 import java.math.BigDecimal;
 import java.sql.Connection;
@@ -14,7 +13,6 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,49 +24,53 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * db:verify 的真实数据库迁移验收（#639 T01）：PostgreSQL V1 基线 + Testcontainers 真实迁移 +
- * 同负载 MySQL 8.4 基线对照（全新临时容器，不触碰任何既有库/卷）。
+ * db:verify 的真实数据库迁移验收（#639 T01 / #646 canonical PG）：PostgreSQL V1 基线 +
+ * Testcontainers 真实迁移 + 最终结构/种子/幂等/序列/演示迁移/扩展校验
+ * （全新临时容器，不触碰任何既有库/卷）。
  *
  * <p>类名刻意不以 Test 结尾（surefire 默认扫描不含本类）：常规 {@code mvn test} / {@code verify}
- * 仍只跑 H2 合同测试；db:verify（Maven -Dtest / Nx server:db-verify / make db-verify）显式运行。
+ * 仍只跑 H2 合同测试；db:verify（Maven -Dtest / Nx server:db-verify / make db:verify）显式运行。
  */
 class PostgresBaselineDbVerification {
 
-    private static final String MYSQL_IMAGE =
-            "mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea";
-    private static final String PG_MIGRATION_LOCATION = "classpath:db/pg-migration";
-    private static final String MYSQL_MIGRATION_LOCATION = "classpath:db/migration";
+    private static final String MIGRATION_LOCATION = PostgresDbIntegrationSupport.MIGRATION_LOCATION;
+    private static final String DEMO_MIGRATION_LOCATION =
+            PostgresDbIntegrationSupport.DEMO_MIGRATION_LOCATION;
 
-    private static MySQLContainer mysqlContainer;
+    private static final Set<String> EXPECTED_BUSINESS_TABLES = Set.of(
+            "attendance_group", "attendance_group_member", "attendance_holiday",
+            "attendance_leave", "attendance_leave_ledger", "attendance_leave_type",
+            "attendance_overtime", "attendance_punch", "attendance_shift",
+            "expense_claim", "expense_claim_item", "expense_invoice",
+            "hr_employee", "hr_employee_change", "hr_employee_contract",
+            "hr_resign", "hr_transfer",
+            "kb_doc", "kb_doc_member", "kb_image", "kb_space", "kb_space_member",
+            "meeting_room", "meeting_room_booking",
+            "oa_attachment", "oa_business_template", "oa_notice", "oa_notice_image",
+            "oa_notice_read", "oa_process", "oa_process_add_sign_task",
+            "oa_process_approver_rule", "oa_process_cc", "oa_process_cc_rule",
+            "oa_process_condition_record", "oa_process_exception", "oa_process_fragment",
+            "oa_process_record", "oa_process_task_timeout", "oa_process_template",
+            "oa_process_template_def", "oa_process_template_publication",
+            "oa_process_template_publish_schedule", "oa_process_template_simulation",
+            "oa_process_template_simulation_scenario", "oa_process_type",
+            "schedule_event", "schedule_event_attendee",
+            "sys_config", "sys_dept", "sys_dict_data", "sys_dict_type", "sys_job",
+            "sys_job_log", "sys_login_log", "sys_menu", "sys_oper_log", "sys_post",
+            "sys_role", "sys_role_dept", "sys_role_menu", "sys_user", "sys_user_post",
+            "sys_user_role");
 
     @Test
-    void postgresBaselineMatchesMysqlSeedBaseline() throws Exception {
+    void postgresBaselineBuildsFinalBusinessSchemaAndSeed() throws Exception {
         String pgDatabase = PostgresTestDatabase.createEmptyDatabase("pg_baseline");
-        Flyway pgFlyway = PostgresTestDatabase.flyway(pgDatabase, PG_MIGRATION_LOCATION);
+        Flyway pgFlyway = PostgresTestDatabase.flyway(pgDatabase, MIGRATION_LOCATION);
         MigrateResult pgResult = pgFlyway.migrate();
         assertEquals(1, pgResult.migrationsExecuted, "PG 空库应只执行 V1 基线");
         assertEquals("1", pgFlyway.info().current().getVersion().getVersion());
 
-        MySQLContainer mysql = mysqlBaselineContainer();
-        Flyway mysqlFlyway = Flyway.configure()
-                .dataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword())
-                .locations(MYSQL_MIGRATION_LOCATION)
-                .load();
-        MigrateResult mysqlResult = mysqlFlyway.migrate();
-        assertTrue(mysqlResult.migrationsExecuted > 0, "MySQL 基线应真实执行现有迁移");
-        assertEquals("179", mysqlFlyway.info().current().getVersion().getVersion(),
-                "MySQL 基线应停在现有最终迁移 V179");
-
-        Snapshot pg = snapshot(PostgresTestDatabase.connect(pgDatabase), false);
-        Snapshot mysqlSnapshot = snapshot(
-                java.sql.DriverManager.getConnection(
-                        mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword()), true);
-
+        Snapshot pg = snapshot(PostgresTestDatabase.connect(pgDatabase));
         assertEquals(64, pg.tables().size(), "PG V1 应包含最终 64 张业务表");
-        assertEquals(mysqlSnapshot.tables(), pg.tables(), "PG 业务表集合应与 MySQL 最终迁移一致");
-        assertEquals(mysqlSnapshot.columns(), pg.columns(), "PG 列结构应与 MySQL 最终结构一致");
-        assertEquals(mysqlSnapshot.counts(), pg.counts(), "PG 种子行数应与 MySQL 同负载基线一致");
-        assertEquals(mysqlSnapshot.seedRows(), pg.seedRows(), "PG 种子关键行应与 MySQL 最终基线一致");
+        assertEquals(EXPECTED_BUSINESS_TABLES, pg.tables(), "PG 业务表集合应与最终结构一致");
 
         try (Connection connection = PostgresTestDatabase.connect(pgDatabase)) {
             assertSeedExpectations(connection);
@@ -78,15 +80,15 @@ class PostgresBaselineDbVerification {
     @Test
     void postgresBaselineMigrationIsIdempotent() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_idempotent");
-        Flyway first = PostgresTestDatabase.flyway(database, PG_MIGRATION_LOCATION);
+        Flyway first = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
         assertEquals(1, first.migrate().migrationsExecuted, "空库首次迁移只执行 V1");
 
-        Snapshot before = snapshot(PostgresTestDatabase.connect(database), false);
-        Flyway second = PostgresTestDatabase.flyway(database, PG_MIGRATION_LOCATION);
+        Snapshot before = snapshot(PostgresTestDatabase.connect(database));
+        Flyway second = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION);
         assertEquals(0, second.migrate().migrationsExecuted, "重复启动/重复 migrate 不应再执行 V1");
         assertEquals(1, queryLong(database, "SELECT COUNT(*) FROM flyway_schema_history"),
                 "重复 migrate 不应写入新的迁移记录");
-        Snapshot after = snapshot(PostgresTestDatabase.connect(database), false);
+        Snapshot after = snapshot(PostgresTestDatabase.connect(database));
         assertEquals(before.counts(), after.counts(), "重复迁移后行数不应变化");
         assertEquals(before.seedRows(), after.seedRows(), "重复迁移后种子行不应变化");
     }
@@ -94,7 +96,7 @@ class PostgresBaselineDbVerification {
     @Test
     void postgresIdentitySequencesContinueAndSeedIdsStayExplicitInsertable() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_sequence");
-        PostgresTestDatabase.flyway(database, PG_MIGRATION_LOCATION).migrate();
+        PostgresTestDatabase.flyway(database, MIGRATION_LOCATION).migrate();
 
         try (Connection connection = PostgresTestDatabase.connect(database)) {
             assertEquals(2, queryLong(connection, "SELECT COUNT(*) FROM sys_user"));
@@ -133,7 +135,7 @@ class PostgresBaselineDbVerification {
                 assertEquals(1, exceptionId);
                 assertEquals("0:0:0:START:node-a", queryString(connection,
                         "SELECT open_key FROM oa_process_exception WHERE id = " + exceptionId),
-                        "生成列 open_key 应按 MySQL 等价表达式计算");
+                        "生成列 open_key 应随业务列计算");
             } finally {
                 connection.rollback();
             }
@@ -145,8 +147,8 @@ class PostgresBaselineDbVerification {
     @Test
     void postgresDemoMigrationsExtendBaselineAndBridgeTemplateVersionLayer() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_demo");
-        Flyway flyway = PostgresTestDatabase.flyway(database, PG_MIGRATION_LOCATION,
-                "classpath:db/pg-demo-migration");
+        Flyway flyway = PostgresTestDatabase.flyway(database, MIGRATION_LOCATION,
+                DEMO_MIGRATION_LOCATION);
         assertEquals(10, flyway.migrate().migrationsExecuted, "PG 演示路径应执行 V1 + 9 个演示迁移");
         assertEquals("159", flyway.info().current().getVersion().getVersion());
 
@@ -174,15 +176,15 @@ class PostgresBaselineDbVerification {
                             + "WHERE process_definition_key = 'demoApproval' AND status = 1"));
         }
 
-        assertEquals(0, PostgresTestDatabase.flyway(database, PG_MIGRATION_LOCATION,
-                "classpath:db/pg-demo-migration").migrate().migrationsExecuted,
+        assertEquals(0, PostgresTestDatabase.flyway(database, MIGRATION_LOCATION,
+                DEMO_MIGRATION_LOCATION).migrate().migrationsExecuted,
                 "重复启动不应重复执行演示迁移");
     }
 
     @Test
     void postgresRequiredExtensionsAreAvailable() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_extensions");
-        PostgresTestDatabase.flyway(database, PG_MIGRATION_LOCATION).migrate();
+        PostgresTestDatabase.flyway(database, MIGRATION_LOCATION).migrate();
 
         try (Connection connection = PostgresTestDatabase.connect(database);
              Statement statement = connection.createStatement()) {
@@ -223,18 +225,6 @@ class PostgresBaselineDbVerification {
                 assertTrue(rs.getLong(1) >= 0, "pg_stat_statements 视图应可查询");
             }
         }
-    }
-
-    private static MySQLContainer mysqlBaselineContainer() {
-        if (mysqlContainer == null) {
-            MySQLContainer started = new MySQLContainer(DockerImageName.parse(MYSQL_IMAGE).asCompatibleSubstituteFor("mysql"))
-                    .withDatabaseName("lingshu_oa")
-                    .withUsername("lingshu")
-                    .withPassword("lingshu");
-            started.start();
-            mysqlContainer = started;
-        }
-        return mysqlContainer;
     }
 
     private static void assertSeedExpectations(Connection connection) throws SQLException {
@@ -307,82 +297,26 @@ class PostgresBaselineDbVerification {
     }
 
     // ------------------------------------------------------------------
-    // 快照对比：表集合、列定义（规范化类型）、行数、种子行（剔除时间列）
+    // 快照：表集合、行数、种子行（剔除时间列）
     // ------------------------------------------------------------------
 
     private record Snapshot(
             Set<String> tables,
-            Map<String, List<String>> columns,
             Map<String, Long> counts,
             Map<String, List<List<String>>> seedRows) {
     }
 
-    private static Snapshot snapshot(Connection connection, boolean mysql) throws SQLException {
-        String schemaExpr = mysql ? "DATABASE()" : "current_schema()";
+    private static Snapshot snapshot(Connection connection) throws SQLException {
         Set<String> tables = new TreeSet<>();
         try (Statement statement = connection.createStatement();
              ResultSet rs = statement.executeQuery(
                      "SELECT table_name FROM information_schema.tables "
-                             + "WHERE table_type = 'BASE TABLE' AND table_schema = " + schemaExpr)) {
+                             + "WHERE table_type = 'BASE TABLE' AND table_schema = current_schema()")) {
             while (rs.next()) {
                 String name = rs.getString(1).toLowerCase(Locale.ROOT);
                 if (isBusinessTable(name)) {
                     tables.add(name);
                 }
-            }
-        }
-
-        Map<String, List<String>> columns = new LinkedHashMap<>();
-        try (Statement statement = connection.createStatement();
-             ResultSet rs = statement.executeQuery(mysql
-                     ? "SELECT table_name, column_name, data_type, character_maximum_length, "
-                             + "numeric_precision, numeric_scale, is_nullable, column_default, "
-                             + "extra, generation_expression "
-                             + "FROM information_schema.columns "
-                             + "WHERE table_schema = DATABASE() "
-                             + "ORDER BY table_name, ordinal_position"
-                     : "SELECT table_name, column_name, data_type, character_maximum_length, "
-                             + "numeric_precision, numeric_scale, is_nullable, column_default, "
-                             + "is_identity, is_generated "
-                             + "FROM information_schema.columns "
-                             + "WHERE table_schema = current_schema() "
-                             + "ORDER BY table_name, ordinal_position")) {
-            while (rs.next()) {
-                String table = rs.getString("table_name").toLowerCase(Locale.ROOT);
-                if (!tables.contains(table)) {
-                    continue;
-                }
-                String name = rs.getString("column_name").toLowerCase(Locale.ROOT);
-                String type = canonicalType(rs.getString("data_type"), mysql);
-                Long length = nullableLong(rs, "character_maximum_length");
-                Long precision = nullableLong(rs, "numeric_precision");
-                Long scale = nullableLong(rs, "numeric_scale");
-                if (!"numeric".equals(type)) {
-                    precision = null;
-                    scale = null;
-                }
-                if (!Set.of("character varying", "character").contains(type)) {
-                    length = null;
-                }
-                boolean nullable = "YES".equalsIgnoreCase(rs.getString("is_nullable"));
-                String defaultValue = normalizeDefault(rs.getString("column_default"));
-                boolean identity;
-                boolean generated;
-                if (mysql) {
-                    String extra = rs.getString("extra");
-                    identity = extra != null && extra.toLowerCase(Locale.ROOT).contains("auto_increment");
-                    String normalizedExtra = extra == null ? "" : extra.toUpperCase(Locale.ROOT);
-                    generated = normalizedExtra.contains("VIRTUAL GENERATED")
-                            || normalizedExtra.contains("STORED GENERATED");
-                } else {
-                    identity = "YES".equalsIgnoreCase(rs.getString("is_identity"));
-                    String generatedValue = rs.getString("is_generated");
-                    generated = generatedValue != null && !"NEVER".equalsIgnoreCase(generatedValue);
-                }
-                String signature = name + "|" + type + "|" + length + "|" + precision + "|"
-                        + scale + "|" + nullable + "|" + defaultValue + "|" + identity + "|"
-                        + generated;
-                columns.computeIfAbsent(table, ignored -> new ArrayList<>()).add(signature);
             }
         }
 
@@ -392,7 +326,7 @@ class PostgresBaselineDbVerification {
             for (String table : tables) {
                 long count;
                 try (ResultSet rs = statement.executeQuery(
-                        "SELECT COUNT(*) FROM " + quote(table, mysql))) {
+                        "SELECT COUNT(*) FROM " + quote(table))) {
                     assertTrue(rs.next());
                     count = rs.getLong(1);
                 }
@@ -402,7 +336,7 @@ class PostgresBaselineDbVerification {
                 }
                 List<List<String>> rows = new ArrayList<>();
                 try (ResultSet rs = statement.executeQuery(
-                        "SELECT * FROM " + quote(table, mysql) + " ORDER BY 1")) {
+                        "SELECT * FROM " + quote(table) + " ORDER BY 1")) {
                     ResultSetMetaData metaData = rs.getMetaData();
                     List<String> columnNames = new ArrayList<>();
                     List<Integer> included = new ArrayList<>();
@@ -425,7 +359,7 @@ class PostgresBaselineDbVerification {
                 seedRows.put(table, rows);
             }
         }
-        return new Snapshot(tables, columns, counts, seedRows);
+        return new Snapshot(tables, counts, seedRows);
     }
 
     private static boolean isBusinessTable(String name) {
@@ -434,54 +368,8 @@ class PostgresBaselineDbVerification {
                 && !name.startsWith("flw_");
     }
 
-    private static String quote(String identifier, boolean mysql) {
-        return mysql ? "`" + identifier.replace("`", "``") + "`"
-                : "\"" + identifier.replace("\"", "\"\"") + "\"";
-    }
-
-    private static String canonicalType(String dataType, boolean mysql) {
-        String type = dataType.toLowerCase(Locale.ROOT);
-        if (mysql) {
-            return switch (type) {
-                case "tinyint" -> "smallint";
-                case "int" -> "integer";
-                case "datetime", "timestamp" -> "timestamp";
-                case "text", "mediumtext" -> "text";
-                case "decimal" -> "numeric";
-                case "varchar" -> "character varying";
-                case "char" -> "character";
-                default -> type;
-            };
-        }
-        return switch (type) {
-            case "timestamp without time zone" -> "timestamp";
-            case "time without time zone" -> "time";
-            default -> type;
-        };
-    }
-
-    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
-        long value = rs.getLong(column);
-        return rs.wasNull() ? null : value;
-    }
-
-    private static String normalizeDefault(String value) {
-        if (value == null) {
-            return null;
-        }
-        String normalized = value.trim();
-        normalized = normalized.replaceAll("::[a-zA-Z ]+$", "");
-        while (normalized.startsWith("(") && normalized.endsWith(")")) {
-            normalized = normalized.substring(1, normalized.length() - 1).trim();
-        }
-        if (normalized.equalsIgnoreCase("now()")
-                || normalized.equalsIgnoreCase("current_timestamp")) {
-            return "current_timestamp";
-        }
-        if (normalized.length() >= 2 && normalized.startsWith("'") && normalized.endsWith("'")) {
-            return normalized.substring(1, normalized.length() - 1).replace("''", "'");
-        }
-        return normalized;
+    private static String quote(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
     private static String normalizeValue(Object value) {

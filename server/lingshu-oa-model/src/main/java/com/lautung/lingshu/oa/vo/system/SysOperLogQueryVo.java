@@ -1,14 +1,17 @@
 package com.lautung.lingshu.oa.vo.system;
 
+import com.lautung.lingshu.oa.vo.support.TimestampParam;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.sql.Timestamp;
 
 /**
  * 操作日志列表的过滤条件（ADR 0054，#214）。
  *
- * <p>时间范围沿用现有列表的字符串绑定（{@code create_time} 是 DATETIME，交给 JDBC 解析）；
- * 数据范围不在这里，由 {@code DataScopeProvider} 按当前登录人解析后作为查询参数传入。
+ * <p>时间范围入参保持 API 字符串形状，查询绑定统一转 JDBC {@link Timestamp}（#639/#647）：
+ * PostgreSQL 的 timestamp 与 varchar 无比较运算符；数据范围不在这里，由
+ * {@code DataScopeProvider} 按当前登录人解析后作为查询参数传入。
  */
 @Data
 public class SysOperLogQueryVo implements Serializable {
@@ -33,4 +36,12 @@ public class SysOperLogQueryVo implements Serializable {
     private String createTimeBegin;
 
     private String createTimeEnd;
+
+    public Timestamp getCreateTimeBeginTimestamp() {
+        return TimestampParam.parse(createTimeBegin);
+    }
+
+    public Timestamp getCreateTimeEndTimestamp() {
+        return TimestampParam.parse(createTimeEnd);
+    }
 }

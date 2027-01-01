@@ -31,6 +31,22 @@
         "cwd": "server"
       }
     },
+    "db-verify": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "mvn -B -ntp -pl lingshu-oa-server -am test -Dtest=PostgresBaselineDbVerification -Dsurefire.failIfNoSpecifiedTests=false",
+        "cwd": "server"
+      }
+    },
+    "db-integration": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "mvn -B -ntp -pl lingshu-oa-server -am test -Dtest='Postgres*DbIntegration' -Dsurefire.failIfNoSpecifiedTests=false",
+        "cwd": "server"
+      }
+    },
     "verify": {
       "executor": "nx:run-commands",
       "options": {

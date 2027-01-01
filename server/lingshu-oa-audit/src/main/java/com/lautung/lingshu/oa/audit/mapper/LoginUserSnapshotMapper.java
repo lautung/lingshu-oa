@@ -10,6 +10,6 @@ import org.apache.ibatis.annotations.Select;
 public interface LoginUserSnapshotMapper {
 
     @Select("SELECT u.id AS user_id, u.dept_id AS dept_id "
-            + "FROM sys_user u WHERE u.username = #{username} AND u.is_deleted = 0 LIMIT 1")
+            + "FROM sys_user u WHERE LOWER(u.username) = LOWER(#{username}) AND u.is_deleted = 0 LIMIT 1")
     LoginUserSnapshot findLoginUserSnapshot(@Param("username") String username);
 }

@@ -57,12 +57,17 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
         return count == null ? 0L : count;
     }
 
-    /** 管理列表：标题/类型/状态过滤，排除软删；{@code create_time DESC, id DESC}。 */
+    /**
+     * 管理列表：标题/类型/状态过滤，排除软删；{@code create_time DESC NULLS LAST, id DESC}
+     * （旧 MySQL 降序把 NULL 排最后，#639 review；索引由 V3 改为匹配该顺序）。
+     */
     public IPage<Notice> pageAdmin(
             Page<Notice> page, String title, Integer type, Integer status) {
         LambdaQueryWrapper<Notice> query = withListColumns(new LambdaQueryWrapper<>());
         if (StringUtils.hasText(title)) {
-            query.like(Notice::getTitle, title.trim());
+            // 既有 MySQL 排序规则大小写不敏感、PostgreSQL 的 LIKE 大小写敏感；
+            // 两侧 LOWER 保持既有筛选语义（H2 同样适用），参数仍由 {0} 绑定。
+            query.apply("LOWER(title) LIKE LOWER(CONCAT('%', {0}, '%'))", title.trim());
         }
         if (type != null) {
             query.eq(Notice::getType, type);
@@ -70,7 +75,7 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
         if (status != null) {
             query.eq(Notice::getStatus, status);
         }
-        query.orderByDesc(Notice::getCreateTime).orderByDesc(Notice::getId);
+        query.last("ORDER BY create_time DESC NULLS LAST, id DESC");
         return baseMapper.selectPage(page, query);
     }
 

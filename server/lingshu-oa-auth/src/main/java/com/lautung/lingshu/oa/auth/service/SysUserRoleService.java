@@ -31,6 +31,6 @@ public interface SysUserRoleService {
     /** 角色当前的成员关联行（权限缓存失效与角色侧回读）。 */
     List<SysUserRole> findByRoleId(Long roleId);
 
-    /** 清空角色的成员关联行（删除角色时回收，逻辑删除）。 */
+    /** 清空角色的成员关联行（删除角色时回收，物理删除）。 */
     boolean removeByRoleId(Long roleId);
 }

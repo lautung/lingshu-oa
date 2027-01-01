@@ -24,7 +24,7 @@ public class AttendanceShiftRepository extends CrudRepository<AttendanceShiftMap
     public IPage<AttendanceShift> pageByFilter(Page<AttendanceShift> page, String name) {
         LambdaQueryWrapper<AttendanceShift> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(name)) {
-            wrapper.like(AttendanceShift::getName, name);
+            wrapper.apply("LOWER(name) LIKE LOWER(CONCAT('%', {0}, '%'))", name);
         }
         wrapper.orderByAsc(AttendanceShift::getId);
         return baseMapper.selectPage(page, wrapper);

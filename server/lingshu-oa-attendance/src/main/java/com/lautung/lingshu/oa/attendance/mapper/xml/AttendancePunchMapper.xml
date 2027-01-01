@@ -31,8 +31,8 @@
             and p.is_deleted = 0
             and exists (select 1 from attendance_group_member m where m.user_id = p.user_id)
             <if test="query.name != null and query.name != ''">
-                and (u.name like CONCAT('%', #{query.name}, '%')
-                     or u.username like CONCAT('%', #{query.name}, '%'))
+                and (LOWER(u.name) LIKE LOWER(CONCAT('%', #{query.name}, '%'))
+                     or LOWER(u.username) LIKE LOWER(CONCAT('%', #{query.name}, '%')))
             </if>
             <if test="query.beginDate != null">
                 and p.punch_date &gt;= #{query.beginDate}

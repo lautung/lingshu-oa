@@ -7,6 +7,11 @@ spring:
     driver-class-name: org.h2.Driver
     username: sa
     password:
+  # #646：H2 合同测试仍需要旧 V1..V179 历史 schema 与 Java 迁移（test-only 快照，
+  # 生产 classpath 已只有 PostgreSQL 基线 classpath:db/migration）；真实 PostgreSQL
+  # 集成测试（db:verify / db:integration）是目标，后续逐步替代这些 H2 模拟测试。
+  flyway:
+    locations: classpath:db/h2migration
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: GMT+8
@@ -43,7 +48,7 @@ logging:
     root: WARN
     com.lautung.lingshu.oa: INFO
 
-# 合同测试无外部环境（CI 裸 runner 没有本地 MySQL/Redis），而 /actuator 暴露面合同
+# 合同测试无外部环境（CI 裸 runner 没有本地 PostgreSQL/Redis），而 /actuator 暴露面合同
 # （ActuatorExposureContractTest）钉的是「只暴露 health + 匿名白名单」，不是聚合健康
 # 真相——环境绑定的 health contributor 在合同测试里一律关闭，保证 /actuator/health
 # 聚合 UP 在任何环境确定性成立（此前本地有 Redis 而真 CI 没有，RedisHealthIndicator

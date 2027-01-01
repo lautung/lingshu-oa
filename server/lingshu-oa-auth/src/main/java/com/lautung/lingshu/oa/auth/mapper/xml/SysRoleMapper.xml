@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.auth.mapper.SysRoleMapper">
+
+    <select id="lockAffectedRoleIdsForUserReplacement" resultType="java.lang.Long">
+        SELECT id FROM sys_role
+        WHERE is_deleted = 0
+        <choose>
+            <when test="requestedRoleIds != null and requestedRoleIds.size() > 0">
+                AND (id IN
+                <foreach collection="requestedRoleIds" item="roleId" open="(" separator="," close=")">
+                    #{roleId}
+                </foreach>
+                OR id IN (SELECT ur.role_id FROM sys_user_role ur
+                          WHERE ur.user_id = #{userId} AND ur.is_deleted = 0))
+            </when>
+            <otherwise>
+                AND id IN (SELECT ur.role_id FROM sys_user_role ur
+                           WHERE ur.user_id = #{userId} AND ur.is_deleted = 0)
+            </otherwise>
+        </choose>
+        ORDER BY id
+        FOR UPDATE
+    </select>
+
+    <select id="lockByIds" resultType="java.lang.Long">
+        SELECT id FROM sys_role
+        WHERE is_deleted = 0
+          AND id IN
+          <foreach collection="roleIds" item="roleId" open="(" separator="," close=")">
+              #{roleId}
+          </foreach>
+        ORDER BY id
+        FOR UPDATE
+    </select>
+
+</mapper>

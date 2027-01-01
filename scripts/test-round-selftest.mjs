@@ -169,7 +169,7 @@ writeFileSync('perf/results/seed-summary.json', '{}')
 set -euo pipefail
 rm -rf perf/snapshot
 mkdir -p perf/snapshot
-printf 'gz' > perf/snapshot/mysql.sql.gz
+printf 'gz' > perf/snapshot/postgres.sql.gz
 if [ -f perf/results/seeded.flag ]; then
   printf '10k' > perf/snapshot/perf-10k-marker.txt
   printf 'snapshot:10k\\n' >> "$TEST_ROUND_EVENT_LOG"
@@ -226,7 +226,7 @@ const ISOLATED_ENV_KEYS = [
   'STACK_PURPOSE',
   'STACK_EXTERNAL',
   'COMPOSE_PROJECT_NAME',
-  'MYSQL_PORT',
+  'POSTGRES_PORT',
   'REDIS_PORT',
   'S3_PORT',
   'S3_CONSOLE_PORT',
@@ -298,7 +298,7 @@ function setupValidZap(sandbox, { executable = true, createScript = true } = {})
 
 function setupBaseSnapshot(sandbox, markerName = 'clean-base-marker.txt') {
   mkdirSync(sandbox.baseSnapshot, { recursive: true })
-  writeFileSync(join(sandbox.baseSnapshot, 'mysql.sql.gz'), 'gz', 'utf8')
+  writeFileSync(join(sandbox.baseSnapshot, 'postgres.sql.gz'), 'gz', 'utf8')
   writeFileSync(join(sandbox.baseSnapshot, markerName), 'clean', 'utf8')
 }
 
@@ -382,10 +382,10 @@ for (const subcommand of ['security', 'ci-security']) {
   }
 }
 
-for (const mode of ['missing-dir', 'missing-mysql']) {
+for (const mode of ['missing-dir', 'missing-postgres']) {
   test(`security · BASE_SNAPSHOT (${mode}) 缺失时快速失败且不改动工作快照`, (sandbox) => {
     setupValidZap(sandbox)
-    if (mode === 'missing-mysql') {
+    if (mode === 'missing-postgres') {
       mkdirSync(sandbox.baseSnapshot, { recursive: true })
     }
     const sentinel = seedWorkSnapshot(sandbox)
@@ -532,8 +532,8 @@ test('clean · 干净起栈、基线检查、冒烟与基线快照写入 BASE_SN
     `clean 应按基线检查 → 冒烟 → 快照执行，实际事件：${res.events.join('; ')}`,
   )
   assert(
-    existsSync(join(sandbox.baseSnapshot, 'mysql.sql.gz')),
-    'clean 应产出基线快照 mysql.sql.gz',
+    existsSync(join(sandbox.baseSnapshot, 'postgres.sql.gz')),
+    'clean 应产出基线快照 postgres.sql.gz',
   )
   assert(
     existsSync(join(sandbox.baseSnapshot, 'clean-base-marker.txt')),
@@ -766,8 +766,11 @@ test('fast · 复用卷前重置考勤测试数据且只构建一次', (sandbox)
     `fast 的 api / functional 两段都应先重置考勤测试数据（#531），实际：${res.dockerCalls.join('; ')}`,
   )
   assert(
-    resetCalls[0].includes('MYSQL_ROOT_PASSWORD') && resetCalls[0].includes('attst%'),
-    `考勤重置应使用容器内 DB 凭据并清理 attst 一次性用户：${resetCalls[0]}`,
+    resetCalls[0].includes('exec -T postgres') &&
+      resetCalls[0].includes('POSTGRES_PASSWORD') &&
+      resetCalls[0].includes('psql') &&
+      resetCalls[0].includes('attst%'),
+    `考勤重置应使用 postgres 容器与容器内 DB 凭据并清理 attst 一次性用户：${resetCalls[0]}`,
   )
   const apiCalls = res.events.filter((line) => line === '--prefix web run test:api')
   assert(

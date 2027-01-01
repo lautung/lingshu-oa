@@ -198,8 +198,8 @@
           </foreach>
         </if>
         <if test="keyword != null and keyword != ''">
-          AND (LOWER(u.username) LIKE CONCAT('%', LOWER(#{keyword}), '%')
-               OR LOWER(u.name) LIKE CONCAT('%', LOWER(#{keyword}), '%'))
+          AND (LOWER(u.username) LIKE LOWER(CONCAT('%', #{keyword}, '%'))
+               OR LOWER(u.name) LIKE LOWER(CONCAT('%', #{keyword}, '%')))
         </if>
         ORDER BY u.name, u.id
         LIMIT #{limit}
@@ -222,8 +222,8 @@
         WHERE u.status = 1
           AND u.is_deleted = 0
         <if test="keyword != null and keyword != ''">
-            AND (u.username LIKE CONCAT('%', #{keyword}, '%')
-                 OR u.name LIKE CONCAT('%', #{keyword}, '%'))
+            AND (LOWER(u.username) LIKE LOWER(CONCAT('%', #{keyword}, '%'))
+                 OR LOWER(u.name) LIKE LOWER(CONCAT('%', #{keyword}, '%')))
         </if>
         <if test="scope != null and !scope.unrestricted">
             <choose>

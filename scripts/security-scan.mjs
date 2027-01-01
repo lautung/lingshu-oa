@@ -25,7 +25,9 @@ import { fileURLToPath } from 'node:url'
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const ORIGIN = (process.env.DEMO_ORIGIN || 'http://localhost:9530').replace(/\/$/, '')
 const API = `${ORIGIN}/dev-api`
-const API_DIRECT = (process.env.API_ORIGIN || 'http://localhost:8800').replace(/\/$/, '')
+const API_DIRECT = (
+  process.env.API_ORIGIN || `http://localhost:${process.env.SERVER_PORT || 8800}`
+).replace(/\/$/, '')
 const CLIENT_DIR = path.join(REPO_ROOT, 'web')
 const PASSWORD = '111111'
 const UPLOAD_TTL_SECONDS = 300
@@ -1849,7 +1851,7 @@ defineCase({
 const GATE_WRITE_BODIES = {
   '/admin/system/sysUser/save': {
     username: 'sec',
-    password: 'sec',
+    password: 'sec123',
     name: 'sec',
   },
   '/admin/system/sysUser/update': { id: 999999 },
@@ -1865,7 +1867,7 @@ const GATE_WRITE_BODIES = {
   '/admin/system/sysMenu/update': { id: 999999 },
   '/admin/system/sysMenu/doAssign': { roleId: 999999 },
   '/admin/process/processTemplate/save': { name: 'sec', processTypeId: 999999 },
-  '/admin/process/processTemplate/update': { id: 999999 },
+  '/admin/process/processTemplate/update': { id: 999999, revision: 0 },
   '/admin/process/processTemplate/publish/999999': { revision: 0, releaseNote: 'sec' },
   '/admin/process/processType/save': { name: 'sec' },
   '/admin/process/processType/update': { id: 999999 },

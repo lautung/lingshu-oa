@@ -143,7 +143,8 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Transactional
     public void doAssign(AssginMenuVo assginMenuVo) {
         Long roleId = assginMenuVo == null ? null : assginMenuVo.getRoleId();
-        if (roleId == null || roleRepository.getById(roleId) == null) {
+        // 整体替换先按角色行锁串行化（PG READ COMMITTED 无间隙锁，并发 delete+insert 会并集/重复）。
+        if (roleId == null || roleRepository.findByIdForUpdate(roleId) == null) {
             throw new BusinessException(201, "角色不存在");
         }
 

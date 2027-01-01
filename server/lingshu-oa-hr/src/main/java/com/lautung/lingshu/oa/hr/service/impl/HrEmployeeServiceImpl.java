@@ -95,6 +95,12 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private final TransactionTemplate transactions;
 
+    /**
+     * 档案更新保存点模板：PostgreSQL 唯一冲突会中止整个事务，冲突后在事务内继续读
+     * 身份证/账号占用必须回滚到保存点才可用（#639 T04，同 CarbonCopyService 先例）。
+     */
+    private final TransactionTemplate nestedTransaction;
+
     @Autowired
     public HrEmployeeServiceImpl(HrEmployeeRepository employeeRepository,
                                  HrEmployeeChangeRepository changeRepository,
@@ -121,6 +127,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         this.scopeGuard = scopeGuard;
         this.transactions = new TransactionTemplate(transactionManager);
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.nestedTransaction = new TransactionTemplate(transactionManager);
+        this.nestedTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     }
 
     @Override
@@ -229,7 +237,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         requirePost(request.getPostId());
 
         try {
-            employeeRepository.updateProfile(
+            nestedTransaction.executeWithoutResult(status -> employeeRepository.updateProfile(
                     existing.getId(),
                     new HrEmployeeRepository.ProfileUpdate(
                             request.getName().trim(),
@@ -245,8 +253,9 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                             request.getHireDate(),
                             request.getRemark() == null ? "" : request.getRemark().trim(),
                             targetUserId,
-                            userIdSpecified));
+                            userIdSpecified)));
         } catch (DuplicateKeyException duplicate) {
+            // 保存点已回滚：PG 上外层事务仍可用，继续按预查区分身份证/账号唯一冲突并给出命名 201。
             validateIdCard(blankToNull(request.getIdCard()), existing.getId());
             if (newBinding && targetUserId != null) {
                 validateAccount(targetUserId, existing.getId(), scope);

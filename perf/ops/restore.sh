@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 恢复压测快照（#112 §5）：先校验快照与 Docker/Compose 依赖，再 down -v → 恢复卷 →
-# 起 mysql 导入 dump → 起全栈 → 慢 SQL 开关。
+# 恢复压测快照（#112 §5 / #646 PostgreSQL）：先校验快照与 Docker/Compose 依赖，再 down -v →
+# 恢复卷 → 起 postgres 导入 dump → 配置慢 SQL 文件日志并重启 postgres → 起全栈。
 # 用法：perf/ops/restore.sh [慢日志文件名]   （默认 slow.log；每次运行换名可保留多轮证据）
-# 环境变量：SKIP_BUILD=1 时 compose up 追加 --no-build；MySQL 凭据由容器内
-# MYSQL_ROOT_PASSWORD 提供，不出现在命令行。
+# 环境变量：SKIP_BUILD=1 时 compose up 追加 --no-build；PostgreSQL 凭据由容器内
+# POSTGRES_PASSWORD 提供，不出现在命令行。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -32,13 +32,13 @@ esac
 validate_snapshot() {
   local dir=$1 file
   [ -d "$dir" ] || die "快照目录不存在：${dir}（先运行 perf/ops/snapshot.sh）"
-  for file in mysql.sql.gz process-definitions.tgz minio-data.tgz; do
+  for file in postgres.sql.gz process-definitions.tgz minio-data.tgz; do
     [ -f "$dir/$file" ] || die "快照缺少文件：${dir}/${file}"
     [ -s "$dir/$file" ] || die "快照文件为空：${dir}/${file}"
   done
-  gzip -t "$dir/mysql.sql.gz" 2> /dev/null || die "mysql.sql.gz 不是有效的 gzip：${dir}/mysql.sql.gz"
-  if ! gunzip -c "$dir/mysql.sql.gz" | tail -n 5 | grep -q '^-- Dump completed'; then
-    die "mysql.sql.gz 不完整（缺少 mysqldump Dump completed 标记）：${dir}/mysql.sql.gz"
+  gzip -t "$dir/postgres.sql.gz" 2> /dev/null || die "postgres.sql.gz 不是有效的 gzip：${dir}/postgres.sql.gz"
+  if ! gunzip -c "$dir/postgres.sql.gz" | tail -n 5 | grep -q '^-- PostgreSQL database dump complete'; then
+    die "postgres.sql.gz 不完整（缺少 pg_dump database dump complete 标记）：${dir}/postgres.sql.gz"
   fi
   tar -tzf "$dir/process-definitions.tgz" > /dev/null 2>&1 \
     || die "process-definitions.tgz 不是有效的 tar.gz：${dir}/process-definitions.tgz"
@@ -81,27 +81,38 @@ docker run --rm -v "${PROJECT_PREFIX}_process-definitions:/dst" -v "$PWD/$SNAP":
 docker run --rm -v "${PROJECT_PREFIX}_minio-data:/dst" -v "$PWD/$SNAP":/src:ro nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
   sh -c 'tar xzf /src/minio-data.tgz -C /dst && chown -R 1001:0 /dst'
 
-echo ">> 起 mysql 并导入快照"
-compose_up mysql
+echo ">> 起 postgres 并导入快照"
+compose_up postgres
 attempt=0
-until docker compose exec -T mysql sh -c \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqladmin ping -h127.0.0.1 -uroot --silent' > /dev/null 2>&1; do
+until docker compose exec -T postgres sh -c \
+  'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > /dev/null 2>&1; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 90 ]; then
-    die "MySQL 未在 180 秒内就绪"
+    die "PostgreSQL 未在 180 秒内就绪"
   fi
   sleep 2
 done
-gunzip -c "$SNAP/mysql.sql.gz" \
-  | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot'
+gunzip -c "$SNAP/postgres.sql.gz" \
+  | docker compose exec -T postgres sh -c \
+    'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+
+echo ">> 配置慢 SQL 文件日志（$SLOW_LOG, >0.1s）"
+# logging_collector 需要重启生效；此时只起了 postgres，重启后再拉起全栈。
+# SLOW_LOG 已在前面校验为安全字符，且不含单引号/百分号，可直接作为 SQL 字面量；
+# 每条 ALTER SYSTEM 单独一个 psql -c，避免 ALTER SYSTEM 落在多语句事务块里报错。
+docker compose exec -T postgres sh -c \
+  'for s in "$@"; do PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$s" > /dev/null || exit 1; done' \
+  sh \
+  "ALTER SYSTEM SET logging_collector = on" \
+  "ALTER SYSTEM SET log_directory = 'log'" \
+  "ALTER SYSTEM SET log_filename = '$SLOW_LOG'" \
+  "ALTER SYSTEM SET log_min_duration_statement = 100" \
+  "ALTER SYSTEM SET log_line_prefix = '%m [%p] '" \
+  "SELECT pg_reload_conf()"
+docker compose restart postgres > /dev/null
 
 echo ">> 起全栈（--wait 等后端就绪）"
 compose_up --wait
-
-echo ">> 打开慢 SQL 日志（$SLOW_LOG, >0.1s）"
-docker compose exec -T mysql sh -c \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -e "$1"' sh \
-  "SET GLOBAL slow_query_log=ON; SET GLOBAL long_query_time=0.1; SET GLOBAL slow_query_log_file='/var/lib/mysql/$SLOW_LOG';"
 
 echo ">> 等待 /actuator/health UP"
 attempt=0

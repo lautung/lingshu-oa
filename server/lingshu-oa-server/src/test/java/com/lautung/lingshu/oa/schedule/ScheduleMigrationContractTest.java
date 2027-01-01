@@ -1,8 +1,8 @@
 package com.lautung.lingshu.oa.schedule;
 
-import db.migration.V147__ScheduleSchemaAndMenu;
-import db.migration.V155__MeetingRoomActiveNameUnique;
-import db.migration.V156__MeetingBookingIdempotencyKey;
+import db.h2migration.V147__ScheduleSchemaAndMenu;
+import db.h2migration.V155__MeetingRoomActiveNameUnique;
+import db.h2migration.V156__MeetingBookingIdempotencyKey;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

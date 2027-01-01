@@ -194,7 +194,7 @@ class HrAuthGuardUnitTest {
                 provider(archivePort(userId -> false, true, false)));
         SysDept dept = new SysDept();
         dept.setId(5L);
-        when(deptRepo.getById(5L)).thenReturn(dept);
+        when(deptRepo.findByIdForUpdate(5L)).thenReturn(dept);
         when(deptRepo.countChildren(5L)).thenReturn(0L);
         when(userRepo.countByDeptId(5L)).thenReturn(0L);
 

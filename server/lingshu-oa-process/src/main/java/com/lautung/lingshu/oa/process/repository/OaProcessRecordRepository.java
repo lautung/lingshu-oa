@@ -30,13 +30,12 @@ public class OaProcessRecordRepository
                 .orderByAsc(ProcessRecord::getId));
     }
 
-    /** 某审批最近一条指定动作类型的记录（create_time 倒序 LIMIT 1）。 */
+    /** 某审批最近一条指定动作类型的记录（create_time 倒序 NULL 最后 LIMIT 1，#639 review）。 */
     public Optional<ProcessRecord> findLatestByAction(Long processId, String actionType) {
         List<ProcessRecord> rows = baseMapper.selectList(new LambdaQueryWrapper<ProcessRecord>()
                 .eq(ProcessRecord::getProcessId, processId)
                 .eq(ProcessRecord::getActionType, actionType)
-                .orderByDesc(ProcessRecord::getCreateTime)
-                .last("LIMIT 1"));
+                .last("ORDER BY create_time DESC NULLS LAST, id DESC LIMIT 1"));
         return rows.stream().findFirst();
     }
 

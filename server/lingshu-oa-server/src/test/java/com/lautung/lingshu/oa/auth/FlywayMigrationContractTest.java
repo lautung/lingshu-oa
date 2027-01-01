@@ -1,29 +1,29 @@
 package com.lautung.lingshu.oa.auth;
 
-import db.migration.V110__BackofficePermissionBase;
-import db.migration.V113__AuditOperLogMenu;
-import db.migration.V115__AuditLoginLogMenu;
-import db.migration.V116__NoticeSchemaAndMenu;
-import db.migration.V117__MonitorOnlineMenu;
-import db.migration.V118__MonitorPages;
-import db.migration.V122__ToolApiDocMenu;
-import db.migration.V123__SysDeptMenu;
-import db.migration.V124__SysPostMenu;
-import db.migration.V125__SysUserResetPasswordMenu;
-import db.migration.V127__SysConfigSchemaAndMenu;
-import db.migration.V129__SysRoleAssignUserMenu;
-import db.migration.V130__SysDictSchemaAndMenu;
-import db.migration.V131__SysLoginLogEvent;
-import db.migration.V132__SysUserExportMenu;
-import db.migration.V133__SysUserImportMenu;
-import db.migration.V134__DeptLeaderUserRef;
-import db.migration.V151__SysDictForeignKey;
-import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
-import db.migration.V154__AttendanceLeaveTypeOvertimeCreditSlot;
-import db.migration.V157__ApprovalTemplateVersionLayer;
-import db.migration.V167__ProcessConditionSnapshot;
-import db.migration.V168__ProcessConditionRecordCapacity;
-import db.migration.V169__ProcessTemplateSimulationCapacity;
+import db.h2migration.V110__BackofficePermissionBase;
+import db.h2migration.V113__AuditOperLogMenu;
+import db.h2migration.V115__AuditLoginLogMenu;
+import db.h2migration.V116__NoticeSchemaAndMenu;
+import db.h2migration.V117__MonitorOnlineMenu;
+import db.h2migration.V118__MonitorPages;
+import db.h2migration.V122__ToolApiDocMenu;
+import db.h2migration.V123__SysDeptMenu;
+import db.h2migration.V124__SysPostMenu;
+import db.h2migration.V125__SysUserResetPasswordMenu;
+import db.h2migration.V127__SysConfigSchemaAndMenu;
+import db.h2migration.V129__SysRoleAssignUserMenu;
+import db.h2migration.V130__SysDictSchemaAndMenu;
+import db.h2migration.V131__SysLoginLogEvent;
+import db.h2migration.V132__SysUserExportMenu;
+import db.h2migration.V133__SysUserImportMenu;
+import db.h2migration.V134__DeptLeaderUserRef;
+import db.h2migration.V151__SysDictForeignKey;
+import db.h2migration.V152__SchemaIndexesConstraintsAndDefaults;
+import db.h2migration.V154__AttendanceLeaveTypeOvertimeCreditSlot;
+import db.h2migration.V157__ApprovalTemplateVersionLayer;
+import db.h2migration.V167__ProcessConditionSnapshot;
+import db.h2migration.V168__ProcessConditionRecordCapacity;
+import db.h2migration.V169__ProcessTemplateSimulationCapacity;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -689,7 +689,7 @@ class FlywayMigrationContractTest {
             // 模拟老库：绑定仍指向版本 id，V159 把它改写成版本所属的模板层 id。
             try (Connection connection = dataSource.getConnection()) {
                 ScriptUtils.executeSqlScript(connection, new ClassPathResource(
-                        "db/migration/V159__business_template_binding_targets_template.sql"));
+                        "db/h2migration/V159__business_template_binding_targets_template.sql"));
             }
             assertEquals(973L, jdbcTemplate.queryForObject(
                     "SELECT process_template_id FROM oa_business_template WHERE business_type = 'v159.legacy.biz'",

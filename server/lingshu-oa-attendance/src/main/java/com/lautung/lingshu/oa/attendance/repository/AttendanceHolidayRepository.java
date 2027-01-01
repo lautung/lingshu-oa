@@ -24,7 +24,7 @@ public class AttendanceHolidayRepository extends CrudRepository<AttendanceHolida
                                                  String name, Integer dayType) {
         LambdaQueryWrapper<AttendanceHoliday> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(name)) {
-            wrapper.like(AttendanceHoliday::getName, name);
+            wrapper.apply("LOWER(name) LIKE LOWER(CONCAT('%', {0}, '%'))", name);
         }
         if (dayType != null) {
             wrapper.eq(AttendanceHoliday::getDayType, dayType);

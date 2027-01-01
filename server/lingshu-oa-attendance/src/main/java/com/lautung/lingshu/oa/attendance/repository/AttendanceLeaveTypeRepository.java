@@ -27,7 +27,7 @@ public class AttendanceLeaveTypeRepository
                                                    String name, Integer status) {
         LambdaQueryWrapper<AttendanceLeaveType> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(name)) {
-            wrapper.like(AttendanceLeaveType::getName, name.trim());
+            wrapper.apply("LOWER(name) LIKE LOWER(CONCAT('%', {0}, '%'))", name.trim());
         }
         if (status != null) {
             wrapper.eq(AttendanceLeaveType::getStatus, status);

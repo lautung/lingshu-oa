@@ -18,7 +18,7 @@ import {
 
 /**
  * 审批设计器全链路验收（#585，A01/A02/A03/A10/A12/A13）：
- * 真实主栈（浏览器 + 真实 lingshu-oa-server + MySQL/Redis/MinIO）上从后台四步向导配置、
+ * 真实主栈（浏览器 + 真实 lingshu-oa-server + PostgreSQL/Redis/MinIO）上从后台四步向导配置、
  * 模拟、发布，到员工提交真实报销单、部门负责人/财务审批、历史与条件判断记录查询。
  *
  * 数据策略：模板名称与报销事由带 runId 标记；财务审批用一次性测试账号（挂 finance 角色），

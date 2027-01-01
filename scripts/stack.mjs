@@ -58,7 +58,7 @@ function shellQuote(value) {
 
 function defaultPorts() {
   return {
-    mysql: Number(process.env.MYSQL_PORT || 3306),
+    postgres: Number(process.env.POSTGRES_PORT || 5432),
     redis: Number(process.env.REDIS_PORT || 6379),
     s3: Number(process.env.S3_PORT || 9000),
     s3Console: Number(process.env.S3_CONSOLE_PORT || 9001),
@@ -92,7 +92,7 @@ async function allocatePorts(seed) {
     }
     if (free) {
       return {
-        mysql: ports[0],
+        postgres: ports[0],
         redis: ports[1],
         s3: ports[2],
         s3Console: ports[3],
@@ -115,7 +115,7 @@ function derivedExports(purpose, project, ports, netInfo) {
   return {
     STACK_PURPOSE: purpose,
     COMPOSE_PROJECT_NAME: project,
-    MYSQL_PORT: String(ports.mysql),
+    POSTGRES_PORT: String(ports.postgres),
     REDIS_PORT: String(ports.redis),
     S3_PORT: String(ports.s3),
     S3_CONSOLE_PORT: String(ports.s3Console),
@@ -329,7 +329,11 @@ function stackReady(ctx, scope) {
   const serverOk = healthy('lingshu-oa-server') && healthy('client')
   if (scope === 'services') return serverOk
   return (
-    serverOk && healthy('mysql') && healthy('redis') && healthy('minio') && exitedOk('minio-init')
+    serverOk &&
+    healthy('postgres') &&
+    healthy('redis') &&
+    healthy('minio') &&
+    exitedOk('minio-init')
   )
 }
 

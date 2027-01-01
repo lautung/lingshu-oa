@@ -22,10 +22,10 @@ public class ConfigRepository extends CrudRepository<ConfigMapper, SysConfig> {
     public IPage<SysConfig> pageByFilter(Page<SysConfig> page, String configKey, String configName) {
         LambdaQueryWrapper<SysConfig> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(configKey)) {
-            wrapper.like(SysConfig::getConfigKey, configKey);
+            wrapper.apply("LOWER(config_key) LIKE LOWER(CONCAT('%', {0}, '%'))", configKey);
         }
         if (StringUtils.hasText(configName)) {
-            wrapper.like(SysConfig::getConfigName, configName);
+            wrapper.apply("LOWER(config_name) LIKE LOWER(CONCAT('%', {0}, '%'))", configName);
         }
         wrapper.orderByAsc(SysConfig::getId);
         return baseMapper.selectPage(page, wrapper);

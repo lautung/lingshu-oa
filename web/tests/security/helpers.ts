@@ -26,14 +26,24 @@ export interface CspViolation {
 }
 
 /**
- * 等页面到达可断言的稳定点：load 完成、所有 img 的 load/error 已结算、两帧渲染完成。
+ * 等页面到达可断言的稳定点：load 完成、同源 img 的 load/error 已结算、两帧渲染完成。
  * 替代固定毫秒 sleep：负向断言（XSS 未执行 / CSP 无违规）在事件信号结算后再读。
+ * 模板设计器里的审批图标来自外部 CDN（gw.alicdn.com），偶发慢响应不应阻塞安全断言；
+ * 外部图片是否被 CSP 拦截仍由 securitypolicyviolation 事件记录，不依赖加载完成。
  */
 export async function waitForPageSettled(page: Page): Promise<void> {
   await page.waitForLoadState('load')
   await page.waitForFunction(() => {
     if (document.readyState !== 'complete') return false
-    return Array.from(document.images).every((image) => image.complete)
+    return Array.from(document.images)
+      .filter((image) => {
+        try {
+          return new URL(image.src, location.href).origin === location.origin
+        } catch {
+          return false
+        }
+      })
+      .every((image) => image.complete)
   })
   await page.evaluate(
     () =>

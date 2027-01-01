@@ -5,6 +5,9 @@ import com.lautung.lingshu.oa.process.repository.OaProcessExceptionRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 
 import java.util.Optional;
 
@@ -18,10 +21,17 @@ import static org.mockito.Mockito.when;
 /** 评审 5107757277：OPEN 阻断并发写入由唯一约束兜底，冲突后锁定读已有行并更新原因。 */
 class ProcessBlockStoreTest {
 
+    private static PlatformTransactionManager transactionManager() {
+        PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
+        when(manager.getTransaction(any(TransactionDefinition.class)))
+                .thenReturn(mock(TransactionStatus.class));
+        return manager;
+    }
+
     @Test
     void duplicateOpenInsertUpdatesConcurrentWinnerRow() {
         OaProcessExceptionRepository repository = mock(OaProcessExceptionRepository.class);
-        ProcessBlockStore store = new ProcessBlockStore(repository);
+        ProcessBlockStore store = new ProcessBlockStore(repository, transactionManager());
 
         ProcessException candidate = candidate("新原因");
         ProcessException winner = candidate("旧原因");
@@ -43,7 +53,7 @@ class ProcessBlockStoreTest {
     @Test
     void nonDuplicateIntegrityFailurePropagatesInsteadOfBeingSwallowed() {
         OaProcessExceptionRepository repository = mock(OaProcessExceptionRepository.class);
-        ProcessBlockStore store = new ProcessBlockStore(repository);
+        ProcessBlockStore store = new ProcessBlockStore(repository, transactionManager());
         ProcessException candidate = candidate("新原因");
         when(repository.findOpenBlocked(7L, 2L, 10L, "MIDWAY", "node_2"))
                 .thenReturn(Optional.empty());
@@ -61,7 +71,7 @@ class ProcessBlockStoreTest {
     @Test
     void existingOpenRowIsUpdatedWithoutTryingInsert() {
         OaProcessExceptionRepository repository = mock(OaProcessExceptionRepository.class);
-        ProcessBlockStore store = new ProcessBlockStore(repository);
+        ProcessBlockStore store = new ProcessBlockStore(repository, transactionManager());
         ProcessException candidate = candidate("新原因");
         ProcessException existing = candidate("旧原因");
         existing.setId(5L);

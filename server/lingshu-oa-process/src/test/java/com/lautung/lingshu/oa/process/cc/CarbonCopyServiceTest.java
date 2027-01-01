@@ -7,8 +7,12 @@ import com.lautung.lingshu.oa.process.repository.OaProcessCcRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessCcRuleRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 
 import java.util.List;
 
@@ -32,8 +36,16 @@ class CarbonCopyServiceTest {
     private final OaProcessCcRuleRepository processCcRuleRepository =
             mock(OaProcessCcRuleRepository.class);
     private final ProcessOrgReadRepository orgReadRepository = mock(ProcessOrgReadRepository.class);
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final CarbonCopyService service = new CarbonCopyService(
-            processRepository, processCcRepository, processCcRuleRepository, orgReadRepository);
+            processRepository, processCcRepository, processCcRuleRepository, orgReadRepository,
+            transactionManager);
+
+    @BeforeEach
+    void stubTransactions() {
+        when(transactionManager.getTransaction(any(TransactionDefinition.class)))
+                .thenReturn(mock(TransactionStatus.class));
+    }
 
     @Test
     void copyAtStartIgnoresEmptyRecipientLists() {

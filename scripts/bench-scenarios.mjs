@@ -234,7 +234,8 @@ export const scenarios = [
     title: '开发冷启动到后端服务就绪',
     cacheState: 'cold（清空构建产物后启动）',
     scope: '后端 dev profile 到 8800 端口可连接；不含数据库/数据卷清理',
-    preconditions: '本机 3306 MySQL 与 6379 Redis 可用（不清数据卷）；端口 8800 空闲',
+    preconditions:
+      '本机 5432 PostgreSQL（lingshu/lingshu，库 lingshu_oa）与 6379 Redis 可用（不清数据卷）；端口 8800 空闲',
     reproduce: 'node scripts/bench.mjs run B08 --runs 3 --variant baseline --label baseline',
     defaultRuns: 3,
     variants: {
@@ -266,7 +267,8 @@ export const scenarios = [
     title: '开发热启动到后端服务就绪',
     cacheState: 'warm（构建产物已就绪，无源码变更）',
     scope: '后端 dev profile 到 8800 端口可连接；复用已有构建与依赖',
-    preconditions: '已至少完成一次构建；本机 3306 MySQL 与 6379 Redis 可用；端口 8800 空闲',
+    preconditions:
+      '已至少完成一次构建；本机 5432 PostgreSQL（lingshu/lingshu，库 lingshu_oa）与 6379 Redis 可用；端口 8800 空闲',
     reproduce: 'node scripts/bench.mjs run B09 --runs 3 --variant baseline --label baseline',
     defaultRuns: 3,
     variants: {

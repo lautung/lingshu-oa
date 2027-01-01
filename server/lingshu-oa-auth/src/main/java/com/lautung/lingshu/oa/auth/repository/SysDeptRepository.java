@@ -65,4 +65,18 @@ public class SysDeptRepository extends CrudRepository<SysDeptMapper, SysDept> {
     public List<SysDept> findByIds(Collection<? extends Serializable> ids) {
         return list(new LambdaQueryWrapper<SysDept>().in(SysDept::getId, ids));
     }
+
+    /**
+     * 部门行锁读（{@code FOR UPDATE}）：并发移动同一部门时按部门串行化，避免读到旧路径后
+     * 覆盖另一笔已提交的子树重算（PostgreSQL READ COMMITTED 每条语句新快照）。
+     * 调用方须保证它是事务内第一条 DB 查询。
+     */
+    public SysDept findByIdForUpdate(Long id) {
+        if (id == null) {
+            return null;
+        }
+        return baseMapper.selectOne(new LambdaQueryWrapper<SysDept>()
+                .eq(SysDept::getId, id)
+                .last("FOR UPDATE"));
+    }
 }

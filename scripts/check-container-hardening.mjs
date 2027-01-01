@@ -26,7 +26,7 @@ const MINIO_DATA_DIR = '/bitnami/minio/data'
 const CLIENT_CONTAINER_PORT = 8080
 const NGINX_UNPRIVILEGED_IMAGE =
   /^nginxinc\/nginx-unprivileged:\d+\.\d+(?:\.\d+)?-[A-Za-z0-9._-]+(?:@sha256:[0-9a-f]{64})?$/
-const PINNED_BASE_SERVICES = ['mysql', 'redis']
+const PINNED_BASE_SERVICES = ['postgres', 'redis']
 const PINNED_TAG_DIGEST_IMAGE = /^[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/
 
 function lineOf(text, index) {
@@ -250,7 +250,7 @@ function checkClientCompose(root, file, errors) {
   }
 }
 
-// #527：mysql / redis 基础镜像必须固定 tag@sha256，不能用 ${MYSQL_VERSION:-8.4} 这类环境变量插值——
+// #527/#646：postgres / redis 基础镜像必须固定 tag@sha256，不能用 ${POSTGRES_VERSION:-16} 这类环境变量插值——
 // 否则改 env 里的 tag 不改 digest 会在拉取时失配。两个编排的同一服务也必须指向同一引用。
 function checkPinnedBaseImages(root, errors) {
   const refs = new Map()
@@ -479,19 +479,19 @@ function runSelfTest() {
       expectPattern: /web\/Dockerfile:\d+ EXPOSE 80/,
     },
     {
-      name: 'compose.yaml mysql 镜像改回环境变量插值',
+      name: 'compose.yaml postgres 镜像改回环境变量插值',
       file: 'compose.yaml',
       mutate: (text) => {
         const line =
-          '    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea'
+          '    image: pgvector/pgvector:0.8.1-pg16@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337'
         return text.includes(line)
           ? text.replace(
               line,
-              '    image: mysql:${MYSQL_VERSION:-8.4}@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea',
+              '    image: pgvector/pgvector:${POSTGRES_VERSION:-0.8.1-pg16}@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337',
             )
           : null
       },
-      expectPattern: /compose\.yaml:\d+ mysql 基础镜像必须固定 tag@sha256/,
+      expectPattern: /compose\.yaml:\d+ postgres 基础镜像必须固定 tag@sha256/,
     },
     {
       name: 'compose.yaml redis 镜像漏 digest',
@@ -504,19 +504,19 @@ function runSelfTest() {
       expectPattern: /compose\.yaml:\d+ redis 基础镜像必须固定 tag@sha256/,
     },
     {
-      name: 'compose.prod.yaml mysql digest 与演示栈不一致',
+      name: 'compose.prod.yaml postgres digest 与演示栈不一致',
       file: 'compose.prod.yaml',
       mutate: (text) => {
         const line =
-          '    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea'
+          '    image: pgvector/pgvector:0.8.1-pg16@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337'
         return text.includes(line)
           ? text.replace(
               line,
-              '    image: mysql:8.4@sha256:50cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea',
+              '    image: pgvector/pgvector:0.8.1-pg16@sha256:43198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337',
             )
           : null
       },
-      expectPattern: /mysql 镜像必须一致/,
+      expectPattern: /postgres 镜像必须一致/,
     },
   ]
 
@@ -573,7 +573,7 @@ if (args.includes('--self-test')) {
   }
   console.log(
     `container hardening ok (minio 非 root + ${MINIO_DATA_DIR}, ` +
-      `mysql/redis 固定 tag@sha256 且两编排一致, ` +
+      `postgres/redis 固定 tag@sha256 且两编排一致, ` +
       `nginx-unprivileged 容器端口 ${CLIENT_CONTAINER_PORT} 模板/映射/健康检查一致)`,
   )
 }

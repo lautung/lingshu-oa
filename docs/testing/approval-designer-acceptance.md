@@ -19,7 +19,7 @@
 | 修复：空表单发起 | `web/src/views/work/start/apply.vue` + `web/tests/unit/views/apply-states.spec.js` | `form-create` 在无表单字段时不渲染提交按钮，导致从空白创建、未加表单字段的通用审批在发起页无法提交；增加空表单提交按钮与单测 |
 | 修复：模板发布真栈回归 | `web/tests/e2e-stack/p1-1-template-publish.spec.ts` | #583 把列表「发布」改为填写发布说明的弹窗后，既有 P1-1 仍等待旧确认框导致真栈回归失败；改为在发布弹窗填写发布说明并确认发布 |
 
-验证分层：服务端合同测试（H2 + 真实 Flowable）、客户端单测与 mock e2e（Playwright 拦截 `/dev-api`）、真栈接口套件（`web/tests/api`，真实 Compose 栈）、真栈 e2e-stack（真实浏览器 + nginx 生产构建 + 后端 + MySQL/Redis/MinIO）。
+验证分层：服务端合同测试（H2 + 真实 Flowable）、客户端单测与 mock e2e（Playwright 拦截 `/dev-api`）、真栈接口套件（`web/tests/api`，真实 Compose 栈）、真栈 e2e-stack（真实浏览器 + nginx 生产构建 + 后端 + PostgreSQL/Redis/MinIO）。
 
 ## 2. A01–A13 覆盖矩阵
 

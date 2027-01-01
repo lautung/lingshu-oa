@@ -28,10 +28,10 @@ import java.util.Set;
 @Repository
 public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
 
-    /** 按用户名查用户（登录/演示种子）。 */
+    /** 按用户名查用户（登录/演示种子）；大小写不敏感（旧 MySQL 排序规则口径，#639 review）。 */
     public SysUser findByUsername(String username) {
         return baseMapper.selectOne(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getUsername, username));
+                .apply("LOWER(username) = LOWER({0})", username));
     }
 
     /** 查询未软删用户的会话核验状态（status + token_version）；不存在或已删返回 empty。 */
@@ -61,14 +61,22 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         if (distinct.isEmpty()) {
             return List.of();
         }
+        StringBuilder placeholders = new StringBuilder();
+        for (int i = 0; i < distinct.size(); i++) {
+            if (i > 0) {
+                placeholders.append(',');
+            }
+            placeholders.append("LOWER({").append(i).append("})");
+        }
+        // 用户名比较大小写不敏感（旧 MySQL 排序规则口径，#639 review）。
         return baseMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                .in(SysUser::getUsername, distinct));
+                .apply("LOWER(username) IN (" + placeholders + ")", distinct.toArray()));
     }
 
-    /** 用户名是否已存在；编辑时排除自身行。 */
+    /** 用户名是否已存在（大小写不敏感，#639 review）；编辑时排除自身行。 */
     public boolean existsByUsernameExcluding(String username, Long excludeId) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getUsername, username);
+                .apply("LOWER(username) = LOWER({0})", username);
         if (excludeId != null) {
             wrapper.ne(SysUser::getId, excludeId);
         }
@@ -157,6 +165,39 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope)));
     }
 
+    /**
+     * 数据范围内用户行锁读（{@code FOR UPDATE}）：并发整体替换用户角色时按用户串行化。
+     * 调用方须保证它是事务内第一条 DB 查询（PostgreSQL READ COMMITTED 下后续查询才会读最新已提交行）。
+     */
+    public Optional<SysUser> findByIdInScopeForUpdate(Long id, DataScope scope) {
+        if (id == null || scope == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope).last("FOR UPDATE")));
+    }
+
+    /**
+     * 角色成员整体替换的首条锁定读：按 id 升序锁受影响用户（请求用户 ∪ 角色当前活跃成员）。
+     * 调用方随后按同一全局锁序锁 sys_role 再写关系行（#639 review）。
+     */
+    public List<Long> lockAffectedUserIdsForRoleReplacement(Long roleId, Collection<Long> requestedUserIds) {
+        if (roleId == null) {
+            return List.of();
+        }
+        return baseMapper.lockAffectedUserIdsForRoleReplacement(roleId,
+                requestedUserIds == null ? List.of() : requestedUserIds);
+    }
+
+    /**
+     * 删除角色的首条锁定读：按 id 升序锁受影响用户（这些角色当前的活跃成员）。
+     */
+    public List<Long> lockMemberUserIdsForRoles(Collection<Long> roleIds) {
+        if (roleIds == null || roleIds.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.lockMemberUserIdsForRoles(roleIds);
+    }
+
     LambdaQueryWrapper<SysUser> buildScopedIdQuery(Long id, DataScope scope) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getId, id);
@@ -186,14 +227,15 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
             SysUserQueryVo query, List<Long> deptSubtreeIds, DataScope scope, boolean ordered) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.hasText(query.getKeyword())) {
-            wrapper.like(SysUser::getUsername, query.getKeyword());
+            wrapper.apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getKeyword());
         }
-        // main 既有的时间范围过滤不在客户端使用，但属于公开 API 面，保留语义（#260 回归修复）。
-        if (StringUtils.hasText(query.getCreateTimeBegin())) {
-            wrapper.ge(SysUser::getCreateTime, query.getCreateTimeBegin());
+        // main 既有的时间范围过滤不在客户端使用，但属于公开 API 面，保留语义（#260 回归修复）；
+        // 绑定 JDBC Timestamp 以兼容 PostgreSQL（#639/#647）。
+        if (query.getCreateTimeBeginTimestamp() != null) {
+            wrapper.ge(SysUser::getCreateTime, query.getCreateTimeBeginTimestamp());
         }
-        if (StringUtils.hasText(query.getCreateTimeEnd())) {
-            wrapper.le(SysUser::getCreateTime, query.getCreateTimeEnd());
+        if (query.getCreateTimeEndTimestamp() != null) {
+            wrapper.le(SysUser::getCreateTime, query.getCreateTimeEndTimestamp());
         }
         if (query.getStatus() != null) {
             wrapper.eq(SysUser::getStatus, query.getStatus());
@@ -220,9 +262,10 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         if (StringUtils.hasText(keyword)) {
             String trimmed = keyword.trim();
             // 角色成员自己的关键字口径：用户名 / 姓名 / 手机号任一命中；用户页只 like username，不复用该口径。
-            wrapper.and(nested -> nested.like(SysUser::getUsername, trimmed)
-                    .or().like(SysUser::getName, trimmed)
-                    .or().like(SysUser::getPhone, trimmed));
+            wrapper.and(nested -> nested
+                    .apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed)
+                    .or().apply("LOWER(name) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed)
+                    .or().apply("LOWER(phone) LIKE LOWER(CONCAT('%', {0}, '%'))", trimmed));
         }
         // 角色是全局配置：成员列表不套数据范围（ADR 0056 的例外由本端点自己声明）。
         if (Boolean.TRUE.equals(assigned)) {

@@ -6,8 +6,8 @@
 
 ## 环境准备
 
-- 前端在 `web/`（Vue 3.5 + Vite 8 + Element Plus + Pinia），后端在 `server/`（多模块 Maven；Spring Boot 4.1、JDK 21、Flowable 8.0 Process）。
-- 完整的服务与端口、后端启动、MySQL/Redis、数据库初始化与种子账号说明见 [本地启动与数据库](docs/development/local-dev.md)。
+- 前端在 `web/`（Vue 3.5 + Vite 8 + Element Plus + Pinia），后端在 `server/`（多模块 Maven；Spring Boot 4.2、JDK 21、Flowable 8.0 Process）。
+- 完整的服务与端口、后端启动、PostgreSQL/Redis、数据库初始化与种子账号说明见 [本地启动与数据库](docs/development/local-dev.md)。
 - 演示栈的启动方式见 [Compose 演示说明](docs/development/compose-demo.md)。
 - 动手前建议先读 [领域文档约定](docs/agents/domain.md)、[客户端模块地图](docs/agents/client-modules.md)与 [服务端模块地图](docs/agents/server-modules.md)，再读与改动相关的 ADR。
 
@@ -30,7 +30,7 @@
 ## 测试
 
 - 前端单测与 e2e、接口、安全套件的命令见 [测试命令与分层](docs/agents/testing.md)。
-- 服务端测试：`mvn -pl lingshu-oa-server -am test`（合同测试用 H2 + 内存 Redis，不需要本地 MySQL/Redis）。
+- 服务端测试：`mvn -pl lingshu-oa-server -am test`（合同测试用 H2 + 内存 Redis，不需要本地 PostgreSQL/Redis）；真实 PostgreSQL 基线与集成合同见 `make db-verify` / `make db-integration`（Testcontainers，需要 Docker）。
 - 五类测试（功能、接口、性能、安全、兼容性）的方案与结论在 `docs/testing/`，常态化拓扑见 [ADR 0030](docs/adr/0030-测试常态化按主干回归与周安全跑可复现子集.md)。
 
 ## 门禁

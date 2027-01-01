@@ -160,6 +160,12 @@ class OperLogQueryContractTest {
                         .param("createTimeEnd", "2026-05-03 23:59:59"))
                 .andExpect(jsonPath("$.data.total").value(3))
                 .andExpect(jsonPath("$.data.records[*].id", hasItems(502, 503, 504)));
+
+        mockMvc.perform(list(1L, 1, 10).param("createTimeBegin", "not-a-date"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message")
+                        .value(org.hamcrest.Matchers.startsWith("时间格式无效")));
     }
 
     @Test

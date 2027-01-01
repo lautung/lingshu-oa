@@ -15,7 +15,7 @@ join 侧的 `sys_user`/模板/类型不禁删——模板或用户被逻辑删�
 刻意不宽成「SQL 里出现 is_deleted」：两条 count 有 `r.`/`g.` 自己的过滤，宽断言会让本体漏过滤
 的语句照样绿。护栏只覆盖这一个文件，不做全仓规则。索引不动：
 `idx_oa_process_user_create_time(user_id, create_time)` 不含 `is_deleted`，把等值列插进索引会
-破坏排序匹配（#185 的 hint 依赖该索引的反向扫描）；已删行数为 0 时反向扫描 + 残余过滤 + LIMIT
+破坏排序匹配（#185 的 hint 依赖该索引的反向扫描；#639 切换 PostgreSQL 后 optimizer hint 已移除，索引保留）；已删行数为 0 时反向扫描 + 残余过滤 + LIMIT
 提前终止与加过滤前同形，不另做 EXPLAIN/压测取证。
 
 ## 考虑过的替代方案

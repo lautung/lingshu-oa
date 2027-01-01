@@ -86,6 +86,7 @@ public class SysRoleServiceImpl implements SysRoleService {
     @Transactional
     public boolean removeById(Serializable roleId) {
         Long id = Long.valueOf(roleId.toString());
+        lockRoleRemoval(List.of(id));
         // 成员必须在关系行被清掉之前枚举（#146）：删行后 list 读不到，提交后的缓存失效就清不到人。
         Set<Long> members = permissionCacheInvalidator.membersOfRole(id);
         boolean removed = roleRepository.removeById(roleId);
@@ -97,6 +98,7 @@ public class SysRoleServiceImpl implements SysRoleService {
     }
 
     @Override
+    @Transactional
     public boolean removeById(SysRole role) {
         return role != null && removeById(role.getId());
     }
@@ -112,6 +114,7 @@ public class SysRoleServiceImpl implements SysRoleService {
         if (ids.isEmpty()) {
             throw new BusinessException(201, "删除列表不能为空");
         }
+        lockRoleRemoval(ids);
         // 同 removeById：成员枚举先于关系行删除（#146）。
         java.util.Set<Long> members = new java.util.LinkedHashSet<>();
         ids.forEach(id -> members.addAll(permissionCacheInvalidator.membersOfRole(id)));
@@ -121,6 +124,15 @@ public class SysRoleServiceImpl implements SysRoleService {
             permissionCacheInvalidator.invalidateUsersAfterCommit(members);
         }
         return removed;
+    }
+
+    /**
+     * 删除角色的统一加锁顺序（#639 review）：先按 id 升序锁受影响 sys_user 行，再按 id 升序锁
+     * sys_role 行，最后才读成员并写关系行。首条查询是锁定读（即使没有成员也先执行用户锁查询）。
+     */
+    private void lockRoleRemoval(List<Long> roleIds) {
+        userRepository.lockMemberUserIdsForRoles(roleIds);
+        roleRepository.lockByIdsForUpdate(roleIds);
     }
 
     @Override
@@ -194,7 +206,8 @@ public class SysRoleServiceImpl implements SysRoleService {
     @Transactional
     public void doAssign(AssginRoleVo assginRoleVo, DataScope scope) {
         Long targetUserId = assginRoleVo == null ? null : assginRoleVo.getUserId();
-        if (userRepository.findByIdInScope(targetUserId, scope).isEmpty()) {
+        // 整体替换先按目标用户行锁串行化（PG READ COMMITTED 下并发 delete+insert 会并集/重复）。
+        if (userRepository.findByIdInScopeForUpdate(targetUserId, scope).isEmpty()) {
             throw new BusinessException(201, "用户不存在");
         }
         //校验必须在删除既有分配之前：任何非法 id 都拒绝整个分配，不改动用户既有角色（#144）。
@@ -209,12 +222,16 @@ public class SysRoleServiceImpl implements SysRoleService {
                         .stream()
                         .toList();
         if (!roleIdList.isEmpty()) {
-            Set<Long> existingIds = roleRepository.findByIds(roleIdList).stream()
-                    .map(SysRole::getId)
-                    .collect(Collectors.toSet());
-            if (existingIds.size() != roleIdList.size() || !existingIds.containsAll(roleIdList)) {
+            // 第二步按 id 升序锁受影响 sys_role 行（并入用户当前角色，和 assignUsers 共用同一锁序）。
+            Set<Long> existingIds = new LinkedHashSet<>(
+                    roleRepository.lockAffectedRoleIdsForUserReplacement(targetUserId, roleIdList));
+            // 锁定结果含用户现有角色（超集），只校验本次请求的角色都在其中。
+            if (!existingIds.containsAll(roleIdList)) {
                 throw new BusinessException(201, "只能分配已存在的角色");
             }
+        } else {
+            // 即使只清空角色，也要锁定受影响角色行，避免与并发 assignUsers 反向并集。
+            roleRepository.lockAffectedRoleIdsForUserReplacement(targetUserId, roleIdList);
         }
         sysUserRoleService.replaceUserRoles(assginRoleVo.getUserId(), roleIdList);
         permissionCacheInvalidator.invalidateUserAfterCommit(assginRoleVo.getUserId());
@@ -243,7 +260,7 @@ public class SysRoleServiceImpl implements SysRoleService {
     @Override
     @Transactional
     public void assignUsers(Long roleId, List<Long> userIds) {
-        if (roleId == null || getById(roleId) == null) {
+        if (roleId == null) {
             throw new BusinessException(201, "角色不存在");
         }
         // 校验必须在删除既有成员之前：任何非法 id 都拒绝整个分配，不改动角色成员（#144 同一纪律）。
@@ -254,13 +271,15 @@ public class SysRoleServiceImpl implements SysRoleService {
                         .collect(Collectors.toCollection(LinkedHashSet::new))
                         .stream()
                         .toList();
-        if (!requested.isEmpty()) {
-            List<Long> existing = userRepository.listByIds(requested).stream()
-                    .map(SysUser::getId)
-                    .toList();
-            if (existing.size() != requested.size()) {
-                throw new BusinessException(201, "只能分配已存在的用户");
-            }
+        // 全局锁序（#639 review）：首条查询按 id 升序锁受影响 sys_user 行（请求用户 ∪ 角色当前成员），
+        // 再按 id 升序锁 sys_role，最后读成员并写关系行；与 doAssign / 删角色路径一致，消除交叉锁环。
+        Set<Long> lockedUserIds = new LinkedHashSet<>(
+                userRepository.lockAffectedUserIdsForRoleReplacement(roleId, requested));
+        if (roleRepository.findByIdForUpdate(roleId) == null) {
+            throw new BusinessException(201, "角色不存在");
+        }
+        if (!requested.isEmpty() && !lockedUserIds.containsAll(requested)) {
+            throw new BusinessException(201, "只能分配已存在的用户");
         }
 
         // 移出与加入的成员权限都可能变化，两边都在关系行变化前/后收集，提交后统一失效。

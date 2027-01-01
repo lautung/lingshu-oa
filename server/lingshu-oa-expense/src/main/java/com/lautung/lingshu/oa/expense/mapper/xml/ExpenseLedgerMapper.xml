@@ -96,7 +96,9 @@
             </if>
             <include refid="scopeFilter"/>
         </where>
-        order by c.submit_time desc, c.id desc
+        <!-- submit_time 为空的已提交行（历史/补录）在 MySQL 降序排最后、PG 默认排最前；
+             NULLS LAST 显式归后对齐旧口径（#639 review，ADR 0111）。 -->
+        order by c.submit_time desc nulls last, c.id desc
     </select>
 
     <!--
@@ -128,9 +130,8 @@
     <!--
       月度 × 费用类型矩阵（#386）：按明细 expense_date 归月，只计 status = 2，
       付款与否不影响统计。金额与笔数同时给出。
-      月份用 SUBSTRING(CAST(date AS CHAR(10)), 1, 7)：MySQL 8 与 H2 同形，不依赖 date_format。
-      不能用 VARCHAR —— MySQL 8 的 CAST 目标类型没有 VARCHAR，H2 却照收，写到这里就是
-      「H2 全绿、真库 1064」的典型盲区（CODING_STANDARDS 的 MySQL 8 条）。
+      月份用 SUBSTRING(CAST(date AS CHAR(10)), 1, 7)：标准 SQL 形状，不依赖数据库专用 date_format；
+      CAST 目标类型用 CHAR(10) 而非 VARCHAR，兼容历史 MySQL/H2 与 PostgreSQL。
     -->
     <select id="selectMonthlyByType" resultType="com.lautung.lingshu.oa.vo.expense.ExpenseStatRowVo">
         select substring(cast(i.expense_date as char(10)), 1, 7) as expenseMonth,

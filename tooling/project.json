@@ -170,17 +170,6 @@
         "cwd": "."
       }
     },
-    "check-cutover": {
-      "executor": "nx:run-commands",
-      "cache": true,
-      "inputs": [
-        "repoSource"
-      ],
-      "options": {
-        "command": "node scripts/flowable8-cutover-selftest.mjs",
-        "cwd": "."
-      }
-    },
     "check-perf-ops": {
       "executor": "nx:run-commands",
       "cache": true,
@@ -323,7 +312,6 @@
         "check-zap-baseline",
         "check-test-round",
         "check-branch-prune",
-        "check-cutover",
         "check-perf-ops",
         "check-perf-mixed",
         "check-local-scripts",

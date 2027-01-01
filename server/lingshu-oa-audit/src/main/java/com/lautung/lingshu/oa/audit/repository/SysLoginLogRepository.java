@@ -20,16 +20,16 @@ import java.util.Collection;
 @Repository
 public class SysLoginLogRepository extends CrudRepository<SysLoginLogMapper, SysLoginLog> {
 
-    /** 分页列表：数据范围与过滤条件同源，稳定排序 {@code create_time DESC, id DESC}（ADR 0045）。 */
+    /** 分页列表：数据范围与过滤条件同源，稳定排序 {@code create_time DESC NULLS LAST, id DESC}（ADR 0045；#639 review）。 */
     public IPage<SysLoginLog> pageByFilter(
             Page<SysLoginLog> page, SysLoginLogQueryVo query, DataScope scope) {
         LambdaQueryWrapper<SysLoginLog> wrapper = new LambdaQueryWrapper<>();
         if (query != null) {
             if (StringUtils.hasText(query.getUsername())) {
-                wrapper.like(SysLoginLog::getUsername, query.getUsername());
+                wrapper.apply("LOWER(username) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getUsername());
             }
             if (StringUtils.hasText(query.getIp())) {
-                wrapper.like(SysLoginLog::getIp, query.getIp());
+                wrapper.apply("LOWER(ip) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getIp());
             }
             if (query.getStatus() != null) {
                 wrapper.eq(SysLoginLog::getStatus, query.getStatus());
@@ -37,15 +37,15 @@ public class SysLoginLogRepository extends CrudRepository<SysLoginLogMapper, Sys
             if (StringUtils.hasText(query.getEvent())) {
                 wrapper.eq(SysLoginLog::getEvent, query.getEvent().trim());
             }
-            if (StringUtils.hasText(query.getCreateTimeBegin())) {
-                wrapper.ge(SysLoginLog::getCreateTime, query.getCreateTimeBegin());
+            if (query.getCreateTimeBeginTimestamp() != null) {
+                wrapper.ge(SysLoginLog::getCreateTime, query.getCreateTimeBeginTimestamp());
             }
-            if (StringUtils.hasText(query.getCreateTimeEnd())) {
-                wrapper.le(SysLoginLog::getCreateTime, query.getCreateTimeEnd());
+            if (query.getCreateTimeEndTimestamp() != null) {
+                wrapper.le(SysLoginLog::getCreateTime, query.getCreateTimeEndTimestamp());
             }
         }
         AuditDataScope.apply(wrapper, scope, SysLoginLog::getDeptId, SysLoginLog::getUserId);
-        wrapper.orderByDesc(SysLoginLog::getCreateTime).orderByDesc(SysLoginLog::getId);
+        wrapper.last("ORDER BY create_time DESC NULLS LAST, id DESC");
         return baseMapper.selectPage(page, wrapper);
     }
 

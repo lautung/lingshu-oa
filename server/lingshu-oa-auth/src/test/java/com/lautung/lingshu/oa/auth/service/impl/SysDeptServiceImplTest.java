@@ -34,7 +34,7 @@ class SysDeptServiceImplTest {
     @Test
     void updateDeptDoesNotTouchLeaderWhenOmitted() {
         SysDept existing = dept(5L, 0L, ",0,5,");
-        when(deptRepository.getById(5L)).thenReturn(existing);
+        when(deptRepository.findByIdForUpdate(5L)).thenReturn(existing);
         when(deptRepository.updateById(any(SysDept.class))).thenReturn(true);
 
         SysDept patch = new SysDept();
@@ -50,7 +50,7 @@ class SysDeptServiceImplTest {
     @Test
     void updateDeptClearsLeaderWhenExplicitlySpecifiedAsNull() {
         SysDept existing = dept(5L, 0L, ",0,5,");
-        when(deptRepository.getById(5L)).thenReturn(existing);
+        when(deptRepository.findByIdForUpdate(5L)).thenReturn(existing);
         when(deptRepository.updateById(any(SysDept.class))).thenReturn(true);
         when(deptRepository.updateLeaderUserId(5L, null)).thenReturn(1);
 
@@ -66,7 +66,7 @@ class SysDeptServiceImplTest {
     @Test
     void updateDeptFailsExplicitlyWhenUpdateAffectsZeroRows() {
         SysDept existing = dept(5L, 0L, ",0,5,");
-        when(deptRepository.getById(5L)).thenReturn(existing);
+        when(deptRepository.findByIdForUpdate(5L)).thenReturn(existing);
         when(deptRepository.updateById(any(SysDept.class))).thenReturn(false);
 
         SysDept patch = new SysDept();
@@ -84,7 +84,7 @@ class SysDeptServiceImplTest {
     @Test
     void updateDeptFailsExplicitlyWhenLeaderUpdateAffectsZeroRows() {
         SysDept existing = dept(5L, 0L, ",0,5,");
-        when(deptRepository.getById(5L)).thenReturn(existing);
+        when(deptRepository.findByIdForUpdate(5L)).thenReturn(existing);
         when(deptRepository.updateById(any(SysDept.class))).thenReturn(true);
         when(deptRepository.updateLeaderUserId(5L, null)).thenReturn(0);
 
@@ -103,7 +103,7 @@ class SysDeptServiceImplTest {
         SysDept moving = dept(5L, 1L, ",0,1,5,");
         SysDept newParent = dept(2L, 0L, ",0,2,");
         SysDept descendant = dept(6L, 5L, ",0,1,5,6,");
-        when(deptRepository.getById(5L)).thenReturn(moving);
+        when(deptRepository.findByIdForUpdate(5L)).thenReturn(moving);
         when(deptRepository.getById(2L)).thenReturn(newParent);
         when(deptRepository.findDescendants(",0,1,5,", 5L)).thenReturn(List.of(descendant));
         when(deptRepository.updateById(any(SysDept.class))).thenReturn(false);

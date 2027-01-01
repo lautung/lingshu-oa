@@ -66,7 +66,7 @@ function createSandbox() {
   const dockerLog = join(logsDir, 'docker.log')
   writeFile(dockerLog, '')
 
-  // stub docker：记录每次调用；按需模拟 dump、tar、stats、mysql ping/query 与强制失败。
+  // stub docker：记录每次调用；按需模拟 dump、tar、stats、postgres ping/query 与强制失败。
   writeExecutable(
     join(binDir, 'docker'),
     `#!/usr/bin/env bash
@@ -98,10 +98,10 @@ case " $* " in
   *" compose down "*|*" compose stop "*|*" compose start "*|*" compose build "*) exit 0 ;;
   *" compose up "*) exit 0 ;;
   *" volume create "*) exit 0 ;;
-  *" mysqldump "*) printf -- '-- MySQL dump\\nCREATE TABLE t (id int);\\n-- Dump completed on 2026-12-28\\n'; exit 0 ;;
+  *" pg_dump "*) printf -- '-- PostgreSQL database dump\\nCREATE TABLE t (id int);\\n-- PostgreSQL database dump complete\\n'; exit 0 ;;
 esac
 if [ "\${1:-}" = stats ]; then
-  printf 'lingshu-oa-mysql-1,1.0%%,10MiB / 1GiB,0B / 0B,0B / 0B\\n'
+  printf 'lingshu-oa-postgres-1,1.0%%,10MiB / 1GiB,0B / 0B,0B / 0B\\n'
   exit 0
 fi
 if [ "\${1:-}" = run ]; then
@@ -141,12 +141,12 @@ if [ "\${1:-}" = run ]; then
   esac
 fi
 case " $* " in
-  *" compose exec -T mysql "*)
+  *" compose exec -T postgres "*)
     case " $* " in
-      *" mysqladmin ping "*) exit 0 ;;
-      *" mysqldump "*) printf -- '-- MySQL dump\\nCREATE TABLE t (id int);\\n-- Dump completed on 2026-12-28\\n'; exit 0 ;;
+      *" pg_isready "*) exit 0 ;;
+      *" pg_dump "*) printf -- '-- PostgreSQL database dump\\nCREATE TABLE t (id int);\\n-- PostgreSQL database dump complete\\n'; exit 0 ;;
       *"COUNT(*)"*)
-        printf 'oa_process\\t42\\noa_process_record\\t7\\n'
+        printf 'oa_process|42\noa_process_record|7\n'
         exit 0
         ;;
     esac
@@ -180,7 +180,7 @@ const ISOLATED_ENV_KEYS = [
   'SKIP_BUILD',
   'OBS_SECONDS',
   'COMPOSE_WAIT_TIMEOUT',
-  'MYSQL_ROOT_PASSWORD',
+  'POSTGRES_PASSWORD',
   'PERF_SELFTEST_FAIL_ON',
   'PERF_SELFTEST_FAIL_ON_RESTART',
   'PERF_SELFTEST_DOCKER_LOG',
@@ -248,8 +248,10 @@ function writeValidSnapshot(sandbox) {
   const snap = join(sandbox.root, 'perf/snapshot')
   mkdirSync(snap, { recursive: true })
   writeFileSync(
-    join(snap, 'mysql.sql.gz'),
-    gzipSync('-- MySQL dump\nCREATE TABLE t (id int);\n-- Dump completed on 2026-12-28\n'),
+    join(snap, 'postgres.sql.gz'),
+    gzipSync(
+      '-- PostgreSQL database dump\nCREATE TABLE t (id int);\n-- PostgreSQL database dump complete\n',
+    ),
   )
   makeTarGz(join(snap, 'process-definitions.tgz'), sandbox.emptyDir)
   makeTarGz(join(snap, 'minio-data.tgz'), sandbox.emptyDir)
@@ -266,8 +268,8 @@ function assertNoCredentials(dockerLog, label) {
     '-proot',
     '--password',
     '-p=root',
-    'MYSQL_PWD=root',
-    'MYSQL_ROOT_PASSWORD=root',
+    'PGPASSWORD=lingshu',
+    'POSTGRES_PASSWORD=lingshu',
   ]) {
     if (dockerLog.includes(forbidden)) {
       throw new Error(`${label} 命令行泄露凭据（${forbidden}）：\n${dockerLog}`)
@@ -319,18 +321,19 @@ const invalidSnapshotCases = [
   },
   {
     label: '空 dump 文件',
-    mutate: (sandbox) => writeFile(join(sandbox.root, 'perf/snapshot/mysql.sql.gz'), ''),
+    mutate: (sandbox) => writeFile(join(sandbox.root, 'perf/snapshot/postgres.sql.gz'), ''),
   },
   {
     label: 'dump 不是 gzip',
-    mutate: (sandbox) => writeFile(join(sandbox.root, 'perf/snapshot/mysql.sql.gz'), 'not gzip\n'),
+    mutate: (sandbox) =>
+      writeFile(join(sandbox.root, 'perf/snapshot/postgres.sql.gz'), 'not gzip\n'),
   },
   {
     label: 'dump 缺少完成标记（截断）',
     mutate: (sandbox) =>
       writeFileSync(
-        join(sandbox.root, 'perf/snapshot/mysql.sql.gz'),
-        gzipSync('-- MySQL dump\nCREATE TABLE t (id int);\n'),
+        join(sandbox.root, 'perf/snapshot/postgres.sql.gz'),
+        gzipSync('-- PostgreSQL database dump\nCREATE TABLE t (id int);\n'),
       ),
   },
   {
@@ -388,16 +391,26 @@ test('restore · 先 down -v 再恢复卷、导入 dump、起栈与慢 SQL', (sa
   const log = res.dockerLog
   const downAt = log.indexOf('compose down --volumes --remove-orphans')
   const volumeAt = log.indexOf('volume create lingshu-oa_process-definitions')
-  const upAt = log.indexOf('compose up -d mysql')
+  const upAt = log.indexOf('compose up -d postgres')
   assert(downAt >= 0, `应执行 down --volumes：\n${log}`)
   assert(volumeAt > downAt, `应先 down 再重建卷：\n${log}`)
-  assert(upAt > volumeAt, `应在恢复卷后启动 mysql：\n${log}`)
-  assert(log.includes('exec mysql -uroot'), `dump 导入应走容器内 mysql：\n${log}`)
+  assert(log.includes('pg_isready -h 127.0.0.1 '), '恢复必须等待正式 TCP 实例')
+  assert(upAt > volumeAt, `应在恢复卷后启动 postgres：\n${log}`)
+  assert(log.includes('exec psql'), `dump 导入应走容器内 psql：\n${log}`)
   assert(
     log.includes('chown -R 1001:0 /dst'),
     `恢复 minio-data 卷后应把属主改成非 root 1001:0（#535）：\n${log}`,
   )
-  assert(log.includes('SET GLOBAL slow_query_log=ON'), `应打开慢 SQL：\n${log}`)
+  assert(
+    log.includes('ALTER SYSTEM SET logging_collector = on') &&
+      log.includes('ALTER SYSTEM SET log_min_duration_statement = 100') &&
+      log.includes('ALTER SYSTEM SET log_filename = '),
+    `应配置 PostgreSQL 慢 SQL 文件日志：\n${log}`,
+  )
+  assert(
+    log.includes('compose restart postgres'),
+    `logging_collector 生效应重启 postgres：\n${log}`,
+  )
   assert(log.includes('slow-baseline-1.log'), `慢日志文件名应传入 SQL：\n${log}`)
   assert(log.includes('compose up -d --wait'), `应 --wait 启动全栈：\n${log}`)
   assert(!log.includes('--no-build'), `未设置 SKIP_BUILD 不应带 --no-build：\n${log}`)
@@ -409,8 +422,8 @@ test('restore · SKIP_BUILD=1 时 compose up 带 --no-build', (sandbox) => {
   const res = runScript(sandbox, 'perf/ops/restore.sh', ['slow-skip.log'], { SKIP_BUILD: '1' })
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
   assert(
-    res.dockerLog.includes('compose up -d --no-build mysql'),
-    `恢复 mysql 应带 --no-build：\n${res.dockerLog}`,
+    res.dockerLog.includes('compose up -d --no-build postgres'),
+    `恢复 postgres 应带 --no-build：\n${res.dockerLog}`,
   )
   assert(
     res.dockerLog.includes('compose up -d --no-build --wait'),
@@ -437,7 +450,7 @@ test('snapshot · 原子发布完整快照并替换旧目录', (sandbox) => {
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
   const files = readdirSync(snap).sort()
   assert(
-    files.join(',') === 'minio-data.tgz,mysql.sql.gz,process-definitions.tgz',
+    files.join(',') === 'minio-data.tgz,postgres.sql.gz,process-definitions.tgz',
     `快照目录应只含三个产物，实际：${files.join(',')}`,
   )
   for (const file of files) {
@@ -447,7 +460,7 @@ test('snapshot · 原子发布完整快照并替换旧目录', (sandbox) => {
     !snapshotEntries(sandbox).some((name) => name.startsWith('.snapshot')),
     `不应残留临时/旧快照目录：${snapshotEntries(sandbox).join(',')}`,
   )
-  assert(res.dockerLog.includes('mysqldump'), `应调用 mysqldump：\n${res.dockerLog}`)
+  assert(res.dockerLog.includes('pg_dump'), `应调用 pg_dump：\n${res.dockerLog}`)
   assert(
     res.dockerLog.includes('tar czf /out/process-definitions.tgz'),
     '应打包 process-definitions 卷',
@@ -480,8 +493,11 @@ test('snapshot · 中途失败保留旧快照且不残留半成品', (sandbox) =
 test('row-counts · 凭据走容器环境并输出行数', (sandbox) => {
   const res = runScript(sandbox, 'perf/ops/row-counts.sh')
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
-  assert(res.stdout.includes('oa_process\t42'), `应输出查询结果：${res.stdout}`)
-  assert(res.dockerLog.includes('COUNT(*)'), `应执行行数查询：\n${res.dockerLog}`)
+  assert(res.stdout.includes('oa_process|42'), `应输出查询结果：${res.stdout}`)
+  assert(
+    res.dockerLog.includes('exec -T postgres') && res.dockerLog.includes('COUNT(*)'),
+    `应通过 postgres 容器执行行数查询：\n${res.dockerLog}`,
+  )
   assertNoCredentials(res.dockerLog, 'row-counts')
 })
 
@@ -563,7 +579,7 @@ test('round · 拒绝非法轮次名、档位与缺失脚本且不触碰 docker/
 test('round · 附件档备份并恢复用户 compose.override.yaml', (sandbox) => {
   writeValidSnapshot(sandbox)
   const override = join(sandbox.root, 'compose.override.yaml')
-  const sentinel = 'services:\n  mysql:\n    ports: []\n# USER-OVERRIDE\n'
+  const sentinel = 'services:\n  postgres:\n    ports: []\n# USER-OVERRIDE\n'
   writeFile(override, sentinel)
   writeFile(join(sandbox.root, 'perf/attachment.js'), '// attachment stub\n')
 
@@ -599,7 +615,7 @@ test('round · 附件档备份并恢复用户 compose.override.yaml', (sandbox) 
 test('round · 附件档运行失败也恢复用户 override，无原 override 时不留文件', (sandbox) => {
   writeValidSnapshot(sandbox)
   const override = join(sandbox.root, 'compose.override.yaml')
-  const sentinel = 'services:\n  mysql:\n    ports: []\n# USER-OVERRIDE\n'
+  const sentinel = 'services:\n  postgres:\n    ports: []\n# USER-OVERRIDE\n'
   writeFile(override, sentinel)
   writeFile(join(sandbox.root, 'perf/attachment.js'), '// attachment stub\n')
 
@@ -650,7 +666,7 @@ test('round · 附件档运行失败也恢复用户 override，无原 override �
 test('round · 恢复 override 后重启失败给出提示并非零退出', (sandbox) => {
   writeValidSnapshot(sandbox)
   const override = join(sandbox.root, 'compose.override.yaml')
-  const sentinel = 'services:\n  mysql:\n    ports: []\n# USER-OVERRIDE\n'
+  const sentinel = 'services:\n  postgres:\n    ports: []\n# USER-OVERRIDE\n'
   writeFile(override, sentinel)
   writeFile(join(sandbox.root, 'perf/attachment.js'), '// attachment stub\n')
 
@@ -672,7 +688,7 @@ test('round · 恢复 override 后重启失败给出提示并非零退出', (san
 test('round · 异常退出时恢复重启失败保留失败提示且 override 已归还', (sandbox) => {
   writeValidSnapshot(sandbox)
   const override = join(sandbox.root, 'compose.override.yaml')
-  const sentinel = 'services:\n  mysql:\n    ports: []\n# USER-OVERRIDE\n'
+  const sentinel = 'services:\n  postgres:\n    ports: []\n# USER-OVERRIDE\n'
   writeFile(override, sentinel)
   writeFile(join(sandbox.root, 'perf/attachment.js'), '// attachment stub\n')
 
@@ -698,7 +714,7 @@ test('round · 异常退出时恢复重启失败保留失败提示且 override �
 test('round · 非附件档不改动用户 override', (sandbox) => {
   writeValidSnapshot(sandbox)
   const override = join(sandbox.root, 'compose.override.yaml')
-  const sentinel = 'services:\n  mysql:\n    ports: []\n'
+  const sentinel = 'services:\n  postgres:\n    ports: []\n'
   writeFile(override, sentinel)
   const res = runScript(sandbox, 'perf/ops/round.sh', ['smoke-1', 'smoke'], { OBS_SECONDS: '0' })
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
@@ -717,7 +733,7 @@ test('round · SKIP_BUILD=1 透传到 restore.sh 与附件档 compose up', (sand
   )
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
   assert(
-    res.dockerLog.includes('compose up -d --no-build mysql'),
+    res.dockerLog.includes('compose up -d --no-build postgres'),
     `restore.sh 应继承 SKIP_BUILD=1：\n${res.dockerLog}`,
   )
   assert(

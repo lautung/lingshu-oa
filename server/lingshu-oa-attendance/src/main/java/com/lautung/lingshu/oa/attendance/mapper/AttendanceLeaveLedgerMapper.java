@@ -20,7 +20,7 @@ import java.util.List;
  *
  * <p>手写 SQL 的存活过滤显式带（ADR 0050）；类型 join 不按 status 过滤，
  * 停用类型的历史流水照读。结束日期由 service 转成次日零点开区间，避免
- * MySQL/H2 的日期加一天方言差异。
+ * 数据库日期加一天的方言差异。
  */
 public interface AttendanceLeaveLedgerMapper extends BaseMapper<AttendanceLeaveLedger> {
 

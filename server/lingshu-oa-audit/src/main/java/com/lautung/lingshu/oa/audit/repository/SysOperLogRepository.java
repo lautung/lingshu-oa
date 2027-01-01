@@ -21,7 +21,7 @@ import java.util.Optional;
 @Repository
 public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOperLog> {
 
-    /** 分页列表：数据范围与过滤条件同源，稳定排序 {@code create_time DESC, id DESC}（ADR 0045）。 */
+    /** 分页列表：数据范围与过滤条件同源，稳定排序 {@code create_time DESC NULLS LAST, id DESC}（ADR 0045；#639 review）。 */
     public IPage<SysOperLog> pageByFilter(
             Page<SysOperLog> page, SysOperLogQueryVo query, DataScope scope) {
         LambdaQueryWrapper<SysOperLog> wrapper = new LambdaQueryWrapper<>();
@@ -30,10 +30,10 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
                 wrapper.eq(SysOperLog::getOperId, query.getOperId());
             }
             if (StringUtils.hasText(query.getOperName())) {
-                wrapper.like(SysOperLog::getOperName, query.getOperName());
+                wrapper.apply("LOWER(oper_name) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getOperName());
             }
             if (StringUtils.hasText(query.getTitle())) {
-                wrapper.like(SysOperLog::getTitle, query.getTitle());
+                wrapper.apply("LOWER(title) LIKE LOWER(CONCAT('%', {0}, '%'))", query.getTitle());
             }
             if (query.getBusinessType() != null) {
                 wrapper.eq(SysOperLog::getBusinessType, query.getBusinessType());
@@ -41,15 +41,15 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
             if (query.getStatus() != null) {
                 wrapper.eq(SysOperLog::getStatus, query.getStatus());
             }
-            if (StringUtils.hasText(query.getCreateTimeBegin())) {
-                wrapper.ge(SysOperLog::getCreateTime, query.getCreateTimeBegin());
+            if (query.getCreateTimeBeginTimestamp() != null) {
+                wrapper.ge(SysOperLog::getCreateTime, query.getCreateTimeBeginTimestamp());
             }
-            if (StringUtils.hasText(query.getCreateTimeEnd())) {
-                wrapper.le(SysOperLog::getCreateTime, query.getCreateTimeEnd());
+            if (query.getCreateTimeEndTimestamp() != null) {
+                wrapper.le(SysOperLog::getCreateTime, query.getCreateTimeEndTimestamp());
             }
         }
         AuditDataScope.apply(wrapper, scope, SysOperLog::getDeptId, SysOperLog::getOperId);
-        wrapper.orderByDesc(SysOperLog::getCreateTime).orderByDesc(SysOperLog::getId);
+        wrapper.last("ORDER BY create_time DESC NULLS LAST, id DESC");
         return baseMapper.selectPage(page, wrapper);
     }
 

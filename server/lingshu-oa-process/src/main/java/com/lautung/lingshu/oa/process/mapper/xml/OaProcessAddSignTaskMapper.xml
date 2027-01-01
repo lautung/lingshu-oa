@@ -7,12 +7,13 @@
     <sql id="addSignLiveness">s.is_deleted = 0</sql>
 
     <!-- 待处理第三源（ADR 0068 修订 ADR 0045）：该用户的未决加签任务，最新在前，
-         同刻由 id 决胜；原生 LIMIT/OFFSET 分页（#122 口径）。 -->
+         可空 create_time 沿用旧 MySQL 的 NULL 排最后（#639 review），同刻由 id 决胜；
+         原生 LIMIT/OFFSET 分页（#122 口径）。 -->
     <select id="selectPendingForUser" resultType="com.lautung.lingshu.oa.model.process.ProcessAddSignTask">
         select s.id,s.process_id,s.engine_task_id,s.batch_no,s.sign_type,s.assignee_id,s.status,s.create_time,s.update_time
         from oa_process_add_sign_task s
         where s.assignee_id = #{assigneeId} and s.status = 'PENDING' and <include refid="addSignLiveness"/>
-        order by s.create_time desc, s.id desc
+        order by s.create_time desc nulls last, s.id desc
         limit #{limit} offset #{offset}
     </select>
 

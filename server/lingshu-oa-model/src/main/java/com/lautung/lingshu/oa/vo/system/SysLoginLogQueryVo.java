@@ -1,19 +1,18 @@
 package com.lautung.lingshu.oa.vo.system;
 
+import com.lautung.lingshu.oa.vo.support.CreateTimeRangeQueryVo;
 import lombok.Data;
-
-import java.io.Serializable;
+import lombok.EqualsAndHashCode;
 
 /**
  * 登录日志列表的过滤条件（ADR 0054，#216）。
  *
- * <p>时间范围沿用现有列表的字符串绑定（{@code create_time} 是 DATETIME，交给 JDBC 解析）；
+ * <p>时间范围入参保持 API 字符串形状，查询绑定统一转 JDBC Timestamp（#639/#647）；
  * 数据范围不在这里，由 {@code DataScopeProvider} 按当前登录人解析后作为查询参数传入。
  */
 @Data
-public class SysLoginLogQueryVo implements Serializable {
-
-    private static final long serialVersionUID = 1L;
+@EqualsAndHashCode(callSuper = true)
+public class SysLoginLogQueryVo extends CreateTimeRangeQueryVo {
 
     /** 提交的账号，模糊匹配 {@code username}（存原文，不打码）。 */
     private String username;
@@ -26,8 +25,4 @@ public class SysLoginLogQueryVo implements Serializable {
 
     /** 事件类型：{@code login} / {@code register}（#253，ADR 0062）；为空不过滤。 */
     private String event;
-
-    private String createTimeBegin;
-
-    private String createTimeEnd;
 }

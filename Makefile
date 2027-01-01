@@ -14,7 +14,7 @@ RUNS ?= 3
 BENCH_LABEL ?= local
 BENCH_OUT ?= docs/testing/evidence/bench
 
-.PHONY: help bootstrap install dev dev-server dev-client check verify verify-fresh test coverage smoke build clean clean-cache rebuild regression release-build benchmark benchmark-cold up down logs prod-config prod-up prod-down
+.PHONY: help bootstrap install dev dev-server dev-client check verify verify-fresh test db-verify coverage smoke build clean clean-cache rebuild regression release-build benchmark benchmark-cold up down logs prod-config prod-up prod-down
 
 help: ## 显示可用任务
 	@awk 'BEGIN {FS = ":.*##"; printf "\n用法：make <目标>\n\n可用目标：\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -102,6 +102,9 @@ verify-fresh: ## 绕过 Nx 任务缓存强制重跑完整门禁（保留下载�
 test: ## 运行前后端测试（不含覆盖率汇总）
 	$(NX) run web:test-unit $(NX_FLAGS)
 	$(NX) run server:test $(NX_FLAGS)
+
+db-verify: ## 运行真实数据库迁移验证（Testcontainers PostgreSQL V1 + MySQL 基线，结果不缓存）
+	$(NX) run server:db-verify $(NX_FLAGS)
 
 coverage: ## 跑两端覆盖率并打印汇总（报告型，不卡阈值）
 	./scripts/coverage.sh

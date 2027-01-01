@@ -31,6 +31,13 @@
         "cwd": "server"
       }
     },
+    "db-verify": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "mvn -B -ntp -pl lingshu-oa-server -am test -Dtest=PostgresBaselineDbVerification -Dsurefire.failIfNoSpecifiedTests=false",
+        "cwd": "server"
+      }
+    },
     "verify": {
       "executor": "nx:run-commands",
       "options": {

@@ -54,6 +54,21 @@ mysql -uroot -proot -h127.0.0.1 -e 'CREATE DATABASE IF NOT EXISTS `lingshu_oa` C
 
 种子登录账号：**用户名 `admin` / 密码 `111111`**（初始密码使用 BCrypt；旧 MD5 密码会在首次成功登录后升级为 BCrypt；`admin` 通过种子角色「配置管理员」获得配置菜单权限，`userId=1` 不再特殊）。配置类接口由服务端 `configurationMenuGate` 按菜单授予统一判定；`user` 种子没有配置角色，只用于办事。生产环境需启用 `prod` profile，并通过 `JWT_SECRET` 注入至少 64 字节的 JWT 签名密钥。
 
+## PostgreSQL 并行路径（#639 T01）
+
+PostgreSQL 路径与现有 MySQL 栈并行存在，不修改 MySQL 编排、迁移脚本与数据卷。独立编排 `compose.pg.yaml` 使用项目名 `lingshu-oa-pg`、独立卷（`postgres-data` / `pg-redis-data` / `pg-minio-data` / `pg-process-definitions` 均带项目前缀）与错开的默认宿主端口（PG `5433`、Redis `6380`、MinIO `9010/9011`、Server `8801`、Client `9531`）：
+
+```sh
+docker compose -f compose.pg.yaml up -d --build --wait
+# 只用基础路径（不含 demo 种子）：PG_PROFILES_ACTIVE=dev,pg docker compose -f compose.pg.yaml up -d --build --wait
+docker compose -f compose.pg.yaml down --volumes --remove-orphans
+```
+
+- 后端 profile：`pg`（`application-pg.yml`，覆盖数据源为 PG、Flyway 位置为 `classpath:db/pg-migration`）与 `pg-demo`（`application-pg-demo.yml`，追加 `classpath:db/pg-demo-migration`）；默认激活 `dev,demo,pg,pg-demo`。MySQL 的 `application-demo.yml` 与 `db/demo-migration` 保持不动。
+- PG 基线为 `db/pg-migration/V1__baseline_schema_and_seed.sql`：由现有最终结构（64 张业务表 + 索引/约束 + 基础种子）转写为纯 PostgreSQL 方言，含 `vector` / `pg_trgm` / `pg_stat_statements` 三个扩展；会话时区由 Hikari `connection-init-sql` 钉为 `Asia/Shanghai`，容器 `timezone` 同为 `Asia/Shanghai`。
+- 本地直连 PG（不经 Compose）时用 profile `dev,pg`（演示再加 `demo,pg-demo`）并设置 `SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5433/lingshu_oa`、用户名/密码 `lingshu`/`lingshu`；Flyway 在空库执行 V1，Flowable 自动创建 `ACT_*`/`FLW_*` 引擎表，演示 seeder 幂等重锚。
+- 真实数据库迁移验证：`make db-verify` 或 `npx nx run server:db-verify`（原生命令 `mvn -B -ntp -pl lingshu-oa-server -am test -Dtest=PostgresBaselineDbVerification -Dsurefire.failIfNoSpecifiedTests=false`，在 `server/` 目录执行）。需要 Docker：用 Testcontainers 起带 pgvector 的临时 PostgreSQL 与全新 MySQL 8.4 对照基线，不触碰任何本地库/卷。复用容器基座为 `com.lautung.lingshu.oa.support.PostgresTestDatabase`。
+
 ## 本地 Node 版本
 
 仓库基线是 Node `22.24.0`（`web/package.json` 的 `engines.node: ^22.24.0`，CI workflow 与 `web/Dockerfile` 同源；一致性规则见 `../agents/testing.md` 的「Node 版本三处必须一致」）。仓库根有 `.nvmrc`。本机默认 `node` 若高于基线（例如 24.x），`npm` 只会打印 `EBADENGINE` 警告、与 CI 行为分叉；跑 `npm --prefix web …` / `./scripts/verify.sh` 前先切到 22.24.0：有 nvm 时 `nvm use`，没有时下载官方 `node-v22.24.0-<os>-<arch>` 二进制并把其 `bin` 放到 `PATH` 前面（`export PATH=/path/to/node-v22.24.0-…/bin:$PATH`）。

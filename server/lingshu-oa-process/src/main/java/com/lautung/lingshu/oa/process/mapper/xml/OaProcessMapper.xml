@@ -39,8 +39,8 @@
         <where>
             and <include refid="approvalRowLiveness"/>
             <if test="vo.keyword != null and vo.keyword != ''">
-                and (a.process_code like CONCAT('%',#{vo.keyword},'%') or
-                    a.title like CONCAT('%',#{vo.keyword},'%'))
+                and (lower(a.process_code) like CONCAT('%',lower(#{vo.keyword}),'%') or
+                    lower(a.title) like CONCAT('%',lower(#{vo.keyword}),'%'))
             </if>
             <if test="vo.userId != null">
                 and a.user_id = #{vo.userId}
@@ -49,10 +49,10 @@
                 and a.status = #{vo.status}
             </if>
             <if test="vo.createTimeBegin != null and vo.createTimeBegin != ''">
-                and a.create_time &gt;= #{vo.createTimeBegin}
+                and a.create_time &gt;= #{vo.createTimeBeginTimestamp}
             </if>
             <if test="vo.createTimeEnd != null and vo.createTimeEnd != ''">
-                and a.create_time &lt;= #{vo.createTimeEnd}
+                and a.create_time &lt;= #{vo.createTimeEndTimestamp}
             </if>
             <!-- 配置实例查询的数据范围（ADR 0053/0057）：部门列 = 发起人部门 d.dept_id，
                  本人列 = 发起人 a.user_id。查询侧只接受参数：#{} 绑定 + <foreach>，禁止 ${}。

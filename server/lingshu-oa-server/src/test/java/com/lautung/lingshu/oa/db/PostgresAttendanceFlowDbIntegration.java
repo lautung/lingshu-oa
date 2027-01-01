@@ -821,6 +821,15 @@ class PostgresAttendanceFlowDbIntegration {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.total").value(0));
 
+        // 打卡记录分页：PG 上姓名/用户名 LOWER(LIKE) 大小写不敏感，日期闭区间边界正确。
+        mockMvc.perform(get("/admin/attendance/punch/1/10").header("token", adminToken)
+                        .param("name", "PGATT_STAT_NORMAL")
+                        .param("beginDate", "2027-02-01").param("endDate", "2027-02-01"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records[*].username",
+                        hasItems("pgatt_stat_normal")));
+
         // 下钻：范围内可读、范围外与不存在同文案；月末边界在三月统计中可见。
         mockMvc.perform(get("/admin/attendance/stat/daily").param("userId", String.valueOf(leaveUser))
                         .param("month", month).header("token", allToken))
@@ -1001,6 +1010,12 @@ class PostgresAttendanceFlowDbIntegration {
         String pageOnlyToken = tokenOf(pageOnlyOp);
         mockMvc.perform(get("/admin/attendance/ledger/1/50").header("token", pageOnlyToken))
                 .andExpect(jsonPath("$.code").value(200));
+        // 发放成员候选：PG 上 LOWER(LIKE) 大小写不敏感且按范围过滤。
+        mockMvc.perform(get("/admin/attendance/ledger/users").header("token", adminToken)
+                        .param("name", "PGATT_LED_ROOT"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].username").value("pgatt_led_root"));
         grant(pageOnlyToken, annualId, List.of(rootTarget), "1.00", "无权发放")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205))
@@ -1285,6 +1300,38 @@ class PostgresAttendanceFlowDbIntegration {
         assertEquals(1, overlapRejected);
         assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave WHERE id IN ("
                 + overlapFirst + ", " + overlapSecond + ") AND status = 1"));
+    }
+
+    @Test
+    void sameIdempotencyKeyAcrossDocumentsIsRejectedAfterPgUniqueConflictRollback()
+            throws Exception {
+        long personalId = leaveTypeId("事假");
+        String applicantToken = tokenOf(APPLICANT);
+        long first = createLeaveDraft(applicantToken, personalId, LocalDate.of(2026, 12, 7),
+                LocalDate.of(2026, 12, 7), "PGATT同键甲");
+        long second = createLeaveDraft(applicantToken, personalId, LocalDate.of(2026, 12, 8),
+                LocalDate.of(2026, 12, 8), "PGATT同键乙");
+
+        submitLeave(applicantToken, first, "pgatt-shared-key")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        // 第二张单同键：PG 唯一索引冲突事务已回滚，同键重放识别只认同单同单号，故命名 201。
+        submitLeave(applicantToken, second, "pgatt-shared-key")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("提交标识已被使用"));
+        assertEquals(0, statusOfLeave(second));
+        assertEquals(1, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'attendance.leave' "
+                + "AND business_id IN (" + first + ", " + second + ")"));
+
+        // 冲突回滚后换键重试成功。
+        submitLeave(applicantToken, second, "pgatt-shared-key-2")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        assertEquals(2, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'attendance.leave' "
+                + "AND business_id IN (" + first + ", " + second + ")"));
     }
 
     // ------------------------------------------------------------------

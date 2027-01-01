@@ -639,6 +639,22 @@ class PostgresHrFlowDbIntegration {
                 "SELECT id FROM hr_employee WHERE employee_no = 'PGHR1004'", Long.class);
         insertContract(otherEmployee, 1, today.minusDays(365), today.plusDays(31));
 
+        // 合同列表：关键字大小写不敏感、按到期日升序（NULL 归后）与派生状态 5（30 天内到期）。
+        mockMvc.perform(get("/admin/hr/contract/1/50").header("token", adminToken)
+                        .param("keyword", "pghr"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(4))
+                .andExpect(jsonPath("$.data.records[0].employeeNo").value("PGHR1001"))
+                .andExpect(jsonPath("$.data.records[1].employeeNo").value("PGHR1002"))
+                .andExpect(jsonPath("$.data.records[2].employeeNo").value("PGHR1006"))
+                .andExpect(jsonPath("$.data.records[3].employeeNo").value("PGHR1004"));
+        mockMvc.perform(get("/admin/hr/contract/1/50").header("token", adminToken)
+                        .param("keyword", "pghr").param("status", "5"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records[*].employeeNo",
+                        hasItems("PGHR1002", "PGHR1006")));
+
         mockMvc.perform(get("/admin/hr/employee/1/50").header("token", adminToken)
                         .param("keyword", "pghr"))
                 .andExpect(jsonPath("$.code").value(200))
@@ -873,6 +889,40 @@ class PostgresHrFlowDbIntegration {
         assertEquals(1, rejected, "冲突方必须得到命名 201 而不是 PG 事务中止异常");
         assertEquals(1, count("SELECT COUNT(*) FROM hr_employee WHERE id_card = '110101199003079999' "
                 + "AND is_deleted = 0"));
+    }
+
+    @Test
+    void sameIdempotencyKeyAcrossDocumentsIsRejectedAfterPgUniqueConflictRollback()
+            throws Exception {
+        long firstEmployee = saveEmployee("PGHR同键甲", "13800040151", null,
+                DEPT_CHILD, POST_PRIMARY, today.minusDays(10), null);
+        long secondEmployee = saveEmployee("PGHR同键乙", "13800040152", null,
+                DEPT_CHILD, POST_PRIMARY, today.minusDays(10), null);
+        long firstTransfer = createTransfer(firstEmployee, DEPT_ROOT, POST_NEXT,
+                today.plusDays(5), "PGHR同键甲");
+        long secondTransfer = createTransfer(secondEmployee, DEPT_ROOT, POST_NEXT,
+                today.plusDays(6), "PGHR同键乙");
+
+        submitTransfer(firstTransfer, "pghr-shared-key")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        // 第二张单沿用同一提交标识：PG 唯一索引冲突事务已整笔回滚，翻译成命名 201 且单据留草稿。
+        submitTransfer(secondTransfer, "pghr-shared-key")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("提交标识已被使用"));
+        assertEquals(0, statusOfTransfer(secondTransfer));
+        assertEquals(1, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id IN (" + firstTransfer + ", " + secondTransfer + ")"));
+
+        // 冲突回滚后连接仍健康：换提交标识可正常提交第二张单。
+        submitTransfer(secondTransfer, "pghr-shared-key-2")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        assertEquals(2, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id IN (" + firstTransfer + ", " + secondTransfer + ")"));
     }
 
     // ------------------------------------------------------------------

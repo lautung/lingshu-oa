@@ -819,6 +819,16 @@ class PostgresExpenseFlowDbIntegration {
                 .andExpect(jsonPath("$.data.id").value((int) first))
                 .andExpect(jsonPath("$.data.totalAmount").value(300.0));
 
+        // 部门下拉（台账/统计各自端点）：只读启用且未删的部门，按 sort_value、id 排序。
+        mockMvc.perform(get("/admin/expense/ledger/depts").header("token", adminToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[?(@.id == 4211)].name",
+                        org.hamcrest.Matchers.hasItem("PGEXP研发部")));
+        mockMvc.perform(get("/admin/expense/stat/depts").header("token", financeToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[?(@.id == 4211)].name",
+                        org.hamcrest.Matchers.hasItem("PGEXP研发部")));
+
         // 空范围（无部门的本部门档）得零行，不是全部。
         mockMvc.perform(get("/admin/expense/ledger/1/10").header("token", tokenOf(EMPTY_SCOPE)))
                 .andExpect(jsonPath("$.code").value(200))
@@ -1002,6 +1012,37 @@ class PostgresExpenseFlowDbIntegration {
                 .andExpect(jsonPath("$.data.monthApprovedAmount").value(0))
                 .andExpect(jsonPath("$.data.yearApprovedAmount").value(0))
                 .andExpect(jsonPath("$.data.unpaidApprovedAmount").value(0));
+    }
+
+    @Test
+    void sameIdempotencyKeyAcrossClaimsIsRejectedAfterPgUniqueConflictRollback()
+            throws Exception {
+        String applicantToken = tokenOf(APPLICANT);
+        long first = createClaim("PGEXP同键甲", "[{\"expenseDate\":\"" + pastDay
+                + "\",\"expenseType\":\"1\",\"amount\":10.00}]", "[]");
+        long second = createClaim("PGEXP同键乙", "[{\"expenseDate\":\"" + pastDay
+                + "\",\"expenseType\":\"1\",\"amount\":20.00}]", "[]");
+
+        submit(applicantToken, first, "pgexp-shared-key")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        // 第二张单同键：PG 唯一索引冲突事务已回滚，翻译命名 201 且单据留草稿。
+        submit(applicantToken, second, "pgexp-shared-key")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("提交标识已被使用"));
+        assertEquals(0, statusOf(second));
+        assertEquals(1, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'expense.claim' "
+                + "AND business_id IN (" + first + ", " + second + ")"));
+
+        // 冲突回滚后换键重试成功。
+        submit(applicantToken, second, "pgexp-shared-key-2")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        assertEquals(2, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'expense.claim' "
+                + "AND business_id IN (" + first + ", " + second + ")"));
     }
 
     // ------------------------------------------------------------------

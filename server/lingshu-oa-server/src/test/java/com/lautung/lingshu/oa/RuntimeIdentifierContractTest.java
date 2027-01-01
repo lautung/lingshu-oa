@@ -34,7 +34,8 @@ class RuntimeIdentifierContractTest {
         Map<String, Object> config = load("application-dev.yml");
 
         String url = String.valueOf(nestedMap(nestedMap(config, "spring"), "datasource").get("url"));
-        assertEquals(true, url.contains("/lingshu_oa?"), "默认库应为 lingshu_oa：" + url);
+        assertEquals(true, url.matches("^jdbc:postgresql://[^/]+/lingshu_oa(\\?.*)?$"),
+                "默认库应为 lingshu_oa：" + url);
 
         Map<String, Object> attachments = nestedMap(nestedMap(config, "lingshu"), "oa");
         assertEquals("${S3_BUCKET:lingshu-oa-attachments}",

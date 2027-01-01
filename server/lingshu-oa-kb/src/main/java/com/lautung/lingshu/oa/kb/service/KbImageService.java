@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.kb.repository.KbDocRepository;
 import com.lautung.lingshu.oa.kb.repository.KbImageRepository;
 import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
+import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
 import com.lautung.lingshu.oa.kb.version.repository.KbDocVersionRepository;
 import com.lautung.lingshu.oa.kb.version.service.KbDocVersionDigest;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
@@ -41,7 +42,8 @@ import java.util.UUID;
  * <ul>
  *   <li>上传：校验空间/文档可写权（或新建草稿意图），复用 {@link ImageContentTypes} 魔数校验（≤5MB、禁 SVG），
  *       存私有桶 {@code kb/images/} 前缀，{@code doc_id} 初始为 {@code NULL}。</li>
- *   <li>读取：上传人本人（未绑定草稿预览）或对所绑未删文档有读权（含草稿隔离）。</li>
+ *   <li>读取：上传人本人（未绑定草稿预览）或对所绑未删文档有读权（含草稿隔离）；图片虽绑定在文档上但
+ *       <b>不被当前正文引用</b>（只剩历史版本引用）时属历史内容，另要求有效角色 ≥ EDIT（#649，D17）。</li>
  *   <li>绑定：仅允许绑定 {@code doc_id IS NULL && uploader_id == currentUser} 或已绑定本 {@code doc_id} 的图片。</li>
  *   <li>解绑（#648，ADR 0110 修订 ADR 0081「移除即解绑」）：当前正文不再引用 <b>且</b> 没有任何版本快照引用
  *       （T10 再加「没有恢复草稿引用」）的图片才解绑；被历史版本引用的图保持 {@code doc_id}，
@@ -71,19 +73,22 @@ public class KbImageService {
     private final KbPermissionService permissionService;
     private final KbImageStore imageStore;
     private final KbDocVersionRepository versionRepository;
+    private final KbContentSanitizer contentSanitizer;
 
     public KbImageService(KbImageRepository imageRepository,
                           KbDocRepository docRepository,
                           KbSpaceRepository spaceRepository,
                           KbPermissionService permissionService,
                           KbImageStore imageStore,
-                          KbDocVersionRepository versionRepository) {
+                          KbDocVersionRepository versionRepository,
+                          KbContentSanitizer contentSanitizer) {
         this.imageRepository = imageRepository;
         this.docRepository = docRepository;
         this.spaceRepository = spaceRepository;
         this.permissionService = permissionService;
         this.imageStore = imageStore;
         this.versionRepository = versionRepository;
+        this.contentSanitizer = contentSanitizer;
     }
 
     @Transactional
@@ -158,6 +163,13 @@ public class KbImageService {
             KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
             KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
             if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
+                throw new BusinessException(205, "没有操作权限");
+            }
+            // 历史图片直链规则（#649，D17）：图片「绑过就不解绑」，被历史版本引用但当前正文不再引用的
+            // 图片仍挂在文档上——它属历史内容，文档可读之外还要求有效角色 ≥ EDIT。只读用户只能拿到
+            // 当前正文引用的图片；归档空间有效角色降级为 READ，自然被拒。
+            if (!currentContentImageIds(doc).contains(imageId)
+                    && !hasEditRole(space, rawSpaceRole, docMemberRole)) {
                 throw new BusinessException(205, "没有操作权限");
             }
         }
@@ -257,8 +269,18 @@ public class KbImageService {
         }
     }
 
-    private void requireWriteIntentIfScoped(Long userId, Long spaceId, Long docId) {
-        if (docId == null && spaceId == null) {
+    /** 文档当前正文（`kb_doc.content`）引用的图片 id；只经 {@link KbContentSanitizer#imageIds} 抽取，不复制正则。 */
+    private Set<Long> currentContentImageIds(KbDoc doc) {
+        return doc == null ? Set.of() : contentSanitizer.imageIds(doc.getContent());
+    }
+
+    /** 有效角色 ≥ EDIT：与版本读面、历史附件端口同一口径（归档降级后为 READ，不满足）。 */
+    private boolean hasEditRole(KbSpace space, KbRole rawSpaceRole, KbRole docMemberRole) {
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
+        return effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
+    }
+
+    private void requireWriteIntentIfScoped(Long userId, Long spaceId, Long docId) {        if (docId == null && spaceId == null) {
             // 两者都没有就没有任何可判定的写意（#398）：原先直接 return，等于允许任何登录用户
             // 往私有桶写对象——图片行没有任何空间/文档归属，日后也无从判定读权。
             throw new BusinessException(201, "上传知识库图片必须指定空间或文档");
